@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-studio-bg: #0B0D10;
+  --color-studio-surface: #13171D;
+  --color-studio-elevated: #1A2029;
+  --color-studio-border: #262E3B;
+  --color-studio-amber: #E5A024;
+  --color-studio-teal: #2EC4B6;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0B0D10;
+    color: #E6EAF0;
+    font-family: var(--font-sans);
+    letter-spacing: 0.01em;
+  }
+
+  /* Precision studio range sliders */
+  input[type="range"].studio-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type="range"].studio-slider::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: #262E3B;
+  }
+
+  input[type="range"].studio-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    background: #E5A024;
+    border: 1px solid #0B0D10;
+    margin-top: -5px;
+    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  }
+
+  input[type="range"].studio-slider:hover::-webkit-slider-thumb {
+    transform: scale(1.12);
+    background: #F4B942;
+  }
+
+  input[type="range"].studio-slider.studio-slider-teal::-webkit-slider-thumb {
+    background: #2EC4B6;
+  }
+
+  input[type="range"].studio-slider.studio-slider-teal:hover::-webkit-slider-thumb {
+    background: #43D9CB;
+  }
+
+  input[type="range"].studio-slider:focus-visible {
+    outline: 2px solid #E5A024;
+    outline-offset: 4px;
+    border-radius: 2px;
+  }
+
+  /* Subtle dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0B0D10;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #262E3B;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #374357;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
