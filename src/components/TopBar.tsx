@@ -17,7 +17,7 @@ export function TopBar({
   backendHealth,
 }: TopBarProps) {
   const shortModel = backendHealth?.model
-    ? backendHealth.model.replace(/^facebook\//, '')
+    ? backendHealth.model.replace(/^(facebook|stabilityai)\//, '')
     : null;
   const navItems: Array<{id: WorkspaceTab; label: string}> = [
     {id: 'studio', label: '创作与精修'},

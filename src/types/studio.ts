@@ -26,6 +26,7 @@ export interface BackendHealth {
   ok: boolean;
   engine?: string;
   model?: string;
+  nativeMaxSeconds?: number;
   gpu?: string;
   vramGb?: number;
   modelLoaded?: boolean;

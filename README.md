@@ -1,6 +1,6 @@
-# OSTForge × Facebook MusicGen on Google Colab
+# OSTForge × MusicGen / Stable Audio Open on Google Colab
 
-面向游戏开发者与音频设计师的深色录音棚级 AI 游戏配乐工作台，基于开源 **Facebook MusicGen** 模型部署在 **Google Colab**（无需自己的显卡，无需任何付费 API Key）。
+面向游戏开发者与音频设计师的深色录音棚级 AI 游戏配乐工作台，支持开源 **Facebook MusicGen** 与 **Stability AI Stable Audio Open 1.0** 双引擎部署在 **Google Colab**（无需自己的显卡，无需付费 API Key）。
 
 | 笔记本 | 用途 | 一键开启 |
 |---|---|---|
@@ -15,14 +15,15 @@
 - **Google Colab 运行时**：选择 **T4 GPU**（免费可用）或 **L4 / A100 GPU**。
 - （可选）**Hugging Face 唯读令牌**：在 Colab 左侧栏「🔑 密钥」新增 `HF_TOKEN` 并开启「笔记本访问权限」，避免下载模型时被匿名限速。
 
-## 支持的 MusicGen 开源模型
+## 支持的开源音乐模型
 
-| 模型 ID | 参数量 | 声道 | 约占空间 | 推荐 GPU |
-|---|---|---|---|---|
-| `facebook/musicgen-stereo-small` | 300M | 立体声 32kHz | ~1.2 GB | T4 / 任意 GPU（最快） |
-| `facebook/musicgen-stereo-medium`（默认） | 1.5B | 立体声 32kHz | ~3.3 GB | T4 / L4（均衡推荐） |
-| `facebook/musicgen-stereo-large` | 3.3B | 立体声 32kHz | ~6.6 GB | L4 / A100（最佳音质） |
-| `facebook/musicgen-small` / `medium` / `large` | 300M–3.3B | 单声道 32kHz | 1.2–6.6 GB | T4 / L4 / A100 |
+| 模型 ID | 引擎 | 采样率 / 单段最长 | 约占空间 | 推荐 GPU | 备注 |
+|---|---|---|---|---|---|
+| `facebook/musicgen-stereo-medium`（默认） | MusicGen (1.5B) | 32kHz 立体声 / 30s | ~3.3 GB | T4 / L4 | 免认证、均衡推荐 |
+| `stabilityai/stable-audio-open-1.0` | Stable Audio Open | **44.1kHz 立体声 / 47s** | ~4.5 GB | T4 / L4 / A100 | 需 HF 同意协议 + `HF_TOKEN` |
+| `facebook/musicgen-stereo-small` | MusicGen (300M) | 32kHz 立体声 / 30s | ~1.2 GB | T4 / 任意 GPU | 免认证、速度最快 |
+| `facebook/musicgen-stereo-large` | MusicGen (3.3B) | 32kHz 立体声 / 30s | ~6.6 GB | L4 / A100 | 免认证、MusicGen 最高音质 |
+| `facebook/musicgen-small` / `medium` / `large` | MusicGen 单声道 | 32kHz 单声道 / 30s | 1.2–6.6 GB | T4 / L4 / A100 | 轻量备选 |
 
 ---
 

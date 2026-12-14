@@ -16,7 +16,7 @@ import {
   STRUCTURE_PRESETS,
   VOCAL_MODE_OPTIONS,
 } from '../data/presets';
-import {CompositionParams, ScenePreset} from '../types/studio';
+import {BackendHealth, CompositionParams, ScenePreset} from '../types/studio';
 
 interface ComposerSidebarProps {
   params: CompositionParams;
@@ -29,6 +29,7 @@ interface ComposerSidebarProps {
   isAnalyzingImage: boolean;
   isGenerating: boolean;
   onImportLocalAudio: (file: File) => Promise<void>;
+  backendHealth?: BackendHealth | null;
 }
 
 export function ComposerSidebar({
@@ -41,7 +42,11 @@ export function ComposerSidebar({
   isAnalyzingImage,
   isGenerating,
   onImportLocalAudio,
+  backendHealth,
 }: ComposerSidebarProps) {
+  const isStableAudio = backendHealth?.engine === 'stable-audio';
+  const nativeMaxSec = backendHealth?.nativeMaxSeconds ?? (isStableAudio ? 47 : 30);
+  const engineLabel = isStableAudio ? 'Stable Audio' : 'MusicGen';
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const [imgError, setImgError] = useState(false);
@@ -411,8 +416,8 @@ export function ComposerSidebar({
             </span>
           </div>
 
-          <div className="grid grid-cols-5 gap-1 p-1 rounded-md bg-[#0B0D10] border border-[#262E3B]">
-            {[15, 30, 60, 90, 120].map((sec) => {
+          <div className="grid grid-cols-6 gap-1 p-1 rounded-md bg-[#0B0D10] border border-[#262E3B]">
+            {[15, 30, 45, 60, 90, 120].map((sec) => {
               const active = (params.durationSeconds ?? 30) === sec;
               return (
                 <button
@@ -433,8 +438,8 @@ export function ComposerSidebar({
             })}
           </div>
           <p className="text-[10px] text-[#6B7688] leading-relaxed">
-            {(params.durationSeconds ?? 30) <= 30
-              ? 'MusicGen 单段原生直出（30s 内最快、连贯度最高）'
+            {(params.durationSeconds ?? 30) <= nativeMaxSec
+              ? `${engineLabel} 单段原生直出（${nativeMaxSec}s 内最快、连贯度最高）`
               : '多段叙事自动拼接与等功率交叉淡化（耗时较长）'}
           </p>
 
@@ -556,7 +561,7 @@ export function ComposerSidebar({
           ) : (
             <>
               <Sparkles className="w-4 h-4" />
-              MusicGen 生成配乐（{params.durationSeconds ?? 30}s）
+              {engineLabel} 生成配乐（{params.durationSeconds ?? 30}s）
             </>
           )}
         </button>

@@ -403,8 +403,8 @@ export default function App() {
       }
 
       const modelLabel = backendHealth?.model
-        ? backendHealth.model.replace(/^facebook\//, '')
-        : 'MusicGen';
+        ? backendHealth.model.replace(/^(facebook|stabilityai)\//, '')
+        : 'AI 音频模型';
       setGenerationStage(
         `${modelLabel} 正在 GPU 上渲染 ${targetSec} 秒音轨（请稍候）...`
       );
@@ -684,6 +684,7 @@ export default function App() {
               isAnalyzingImage={isAnalyzingImage}
               isGenerating={isGenerating}
               onImportLocalAudio={handleImportLocalAudio}
+              backendHealth={backendHealth}
             />
 
             <div className="flex-1 md:min-h-0 md:overflow-y-auto p-5 lg:p-6">

@@ -32,6 +32,9 @@ DIST_DIR = ROOT_DIR / "dist"
 
 PORT = int(os.environ.get("OSTFORGE_PORT", "8190"))
 MODEL_ID = os.environ.get("OSTFORGE_MODEL", "facebook/musicgen-stereo-medium")
+ENGINE = "stable-audio" if "stable-audio" in MODEL_ID.lower() else "musicgen"
+NATIVE_MAX_SECONDS = 47 if ENGINE == "stable-audio" else 30
+STABLE_AUDIO_STEPS = int(os.environ.get("OSTFORGE_SA_STEPS", "100"))
 DATA_DIR_ENV = os.environ.get("OSTFORGE_DATA", "").strip()
 DATA_DIR = Path(DATA_DIR_ENV) if DATA_DIR_ENV else None
 ENABLE_BLIP = os.environ.get("OSTFORGE_ENABLE_BLIP", "0").strip().lower() in {
@@ -93,6 +96,7 @@ VOCAL_MAP = {
 _gen_lock = threading.Lock()
 _musicgen_processor: Any = None
 _musicgen_model: Any = None
+_stable_audio_pipe: Any = None
 _musicgen_device: str = "cuda" if torch.cuda.is_available() else "cpu"
 _musicgen_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
 
@@ -131,6 +135,31 @@ def _load_musicgen():
     _musicgen_model = model
     print(f"[OSTForge] MusicGen loaded in {time.time() - t0:.1f}s")
     return _musicgen_processor, _musicgen_model
+
+
+def _load_stable_audio():
+    global _stable_audio_pipe
+    if _stable_audio_pipe is not None:
+        return _stable_audio_pipe
+
+    from diffusers import StableAudioPipeline
+
+    print(f"[OSTForge] Loading Stable Audio Open model: {MODEL_ID} on {_musicgen_device} ({_musicgen_dtype})...")
+    t0 = time.time()
+    pipe = StableAudioPipeline.from_pretrained(
+        MODEL_ID,
+        torch_dtype=_musicgen_dtype,
+    )
+    pipe = pipe.to(_musicgen_device)
+    _stable_audio_pipe = pipe
+    print(f"[OSTForge] Stable Audio Open loaded in {time.time() - t0:.1f}s")
+    return _stable_audio_pipe
+
+
+def _load_active_engine():
+    if ENGINE == "stable-audio":
+        return _load_stable_audio()
+    return _load_musicgen()
 
 
 def _load_blip():
@@ -307,6 +336,39 @@ def _generate_segment(
     return arr, sample_rate
 
 
+def _generate_stable_audio_segment(
+    pipe: Any,
+    prompt: str,
+    seconds: float,
+    vocal_mode: str = "instrumental",
+    guidance_scale: float = 7.0,
+) -> tuple[np.ndarray, int]:
+    """Generate a single Stable Audio Open segment up to 47 seconds at 44.1 kHz stereo."""
+    sample_rate = int(getattr(pipe.vae, "sampling_rate", 44100))
+    clamped_seconds = max(5.0, min(47.0, float(seconds)))
+    negative_prompt = "low quality, distorted, muddy mix, harsh noise, clipping, spoken words"
+    if vocal_mode == "instrumental":
+        negative_prompt += ", vocals, singing, lyrics"
+
+    with torch.inference_mode():
+        out = pipe(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            num_inference_steps=STABLE_AUDIO_STEPS,
+            audio_end_in_s=clamped_seconds,
+            num_waveforms_per_prompt=1,
+            guidance_scale=guidance_scale,
+        )
+
+    audio_tensor = out.audios[0].detach().float().cpu()
+    arr = audio_tensor.numpy()
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    else:
+        arr = arr.T
+    return arr, sample_rate
+
+
 def _crossfade_segments(segments: List[np.ndarray], sample_rate: int, fade_sec: float = 2.0) -> np.ndarray:
     if len(segments) == 1:
         return segments[0]
@@ -363,22 +425,42 @@ def synthesize_track(
     duration_seconds: int,
     guidance_scale: float = 3.0,
     structure: Optional[List[str]] = None,
+    vocal_mode: str = "instrumental",
 ) -> tuple[bytes, int, float]:
     with _gen_lock:
-        processor, model = _load_musicgen()
+        if ENGINE == "stable-audio":
+            pipe = _load_stable_audio()
+            # Stable Audio Open typically performs best with guidance_scale around 6-7
+            sa_guidance = max(5.0, guidance_scale if guidance_scale > 4.0 else 7.0)
+            max_native = 47.0
+            chunk_len = 44.0
 
-        # Single pass for <= 30s; multi-section crossfade for > 30s
-        if duration_seconds <= 30:
-            audio, sr = _generate_segment(
-                processor, model, base_prompt, float(duration_seconds), guidance_scale
-            )
+            def run_segment(seg_prompt: str, seg_sec: float) -> tuple[np.ndarray, int]:
+                return _generate_stable_audio_segment(
+                    pipe,
+                    seg_prompt,
+                    seg_sec,
+                    vocal_mode=vocal_mode,
+                    guidance_scale=sa_guidance,
+                )
+        else:
+            processor, model = _load_musicgen()
+            max_native = 30.0
+            chunk_len = 28.0
+
+            def run_segment(seg_prompt: str, seg_sec: float) -> tuple[np.ndarray, int]:
+                return _generate_segment(
+                    processor, model, seg_prompt, seg_sec, guidance_scale
+                )
+
+        # Single pass for <= native limit; multi-section crossfade for longer tracks
+        if duration_seconds <= max_native:
+            audio, sr = run_segment(base_prompt, float(duration_seconds))
         else:
             fade_sec = 2.0
-            # Target ~28s chunks so each pass stays safely within 1500 tokens
-            chunk_len = 28.0
             num_chunks = max(2, int(np.ceil((duration_seconds + fade_sec) / (chunk_len - fade_sec))))
             num_chunks = min(num_chunks, 5)
-            per_chunk = min(30.0, (duration_seconds + fade_sec * (num_chunks - 1)) / num_chunks)
+            per_chunk = min(max_native, (duration_seconds + fade_sec * (num_chunks - 1)) / num_chunks)
 
             default_stages = [
                 "atmospheric opening intro",
@@ -386,18 +468,14 @@ def synthesize_track(
                 "dramatic emotional climax peak",
                 "resonant outro and resolution",
             ]
-            stage_hints = default_stages
             segments: List[np.ndarray] = []
-            sr = int(model.config.audio_encoder.sampling_rate)
+            sr = 44100 if ENGINE == "stable-audio" else 32000
             for idx in range(num_chunks):
-                stage_text = stage_hints[min(idx, len(stage_hints) - 1)]
+                stage_text = default_stages[min(idx, len(default_stages) - 1)]
                 seg_prompt = f"{base_prompt}, {stage_text}"
-                seg_audio, sr = _generate_segment(
-                    processor, model, seg_prompt, per_chunk, guidance_scale
-                )
+                seg_audio, sr = run_segment(seg_prompt, per_chunk)
                 segments.append(seg_audio)
             audio = _crossfade_segments(segments, sr, fade_sec=fade_sec)
-            # Trim to exact requested duration if slightly longer
             target_samples = int(duration_seconds * sr)
             if len(audio) > target_samples:
                 audio = audio[:target_samples]
@@ -542,11 +620,17 @@ app.add_middleware(
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     gpu_info = _get_gpu_info()
+    loaded = (
+        _stable_audio_pipe is not None
+        if ENGINE == "stable-audio"
+        else _musicgen_model is not None
+    )
     return {
         "ok": True,
-        "engine": "musicgen",
+        "engine": ENGINE,
         "model": MODEL_ID,
-        "modelLoaded": _musicgen_model is not None,
+        "nativeMaxSeconds": NATIVE_MAX_SECONDS,
+        "modelLoaded": loaded,
         "blipEnabled": ENABLE_BLIP,
         "dataDir": str(DATA_DIR) if DATA_DIR else None,
         **gpu_info,
@@ -577,16 +661,17 @@ def generate_music(payload: CompositionPayload) -> dict[str, Any]:
             duration_seconds=payload.durationSeconds,
             guidance_scale=payload.guidanceScale,
             structure=payload.structure,
+            vocal_mode=payload.vocalMode,
         )
     except torch.cuda.OutOfMemoryError as exc:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         raise HTTPException(
             status_code=500,
-            detail="GPU 显存不足（OOM），请尝试缩短生成时长或在 Colab ② 中切换更小的 MusicGen 模型（如 stereo-small / stereo-medium）。",
+            detail="GPU 显存不足（OOM），请尝试缩短生成时长或在 Colab ② 中切换更小的模型（如 musicgen-stereo-small / medium）。",
         ) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"MusicGen 生成失败：{exc}") from exc
+        raise HTTPException(status_code=500, detail=f"{ENGINE} 生成失败：{exc}") from exc
 
     title = (payload.title or "").strip() or f"{payload.genre}_{payload.mood}"
     _save_to_data_dir(
@@ -627,16 +712,17 @@ def generate_variation(payload: VariationPayload) -> dict[str, Any]:
             duration_seconds=duration_seconds,
             guidance_scale=payload.originalParams.guidanceScale,
             structure=payload.originalParams.structure,
+            vocal_mode=payload.originalParams.vocalMode,
         )
     except torch.cuda.OutOfMemoryError as exc:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         raise HTTPException(
             status_code=500,
-            detail="GPU 显存不足（OOM），请缩短时长或换用更小的 MusicGen 模型。",
+            detail="GPU 显存不足（OOM），请缩短时长或换用更小的模型。",
         ) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"MusicGen 变奏生成失败：{exc}") from exc
+        raise HTTPException(status_code=500, detail=f"{ENGINE} 变奏生成失败：{exc}") from exc
 
     title = f"{payload.originalParams.title or 'Track'}_{payload.variationType}"
     _save_to_data_dir(
@@ -698,10 +784,10 @@ if __name__ == "__main__":
     import uvicorn
 
     print(f"[OSTForge] Starting server on http://0.0.0.0:{PORT}")
-    print(f"[OSTForge] Model: {MODEL_ID} | Device: {_musicgen_device} | DataDir: {DATA_DIR}")
+    print(f"[OSTForge] Engine: {ENGINE} | Model: {MODEL_ID} | Device: {_musicgen_device} | DataDir: {DATA_DIR}")
     if os.environ.get("OSTFORGE_PRELOAD", "1") == "1":
         try:
-            _load_musicgen()
+            _load_active_engine()
         except Exception as exc:
             print(f"[OSTForge] Deferred model loading (will load on first request): {exc}")
     uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")

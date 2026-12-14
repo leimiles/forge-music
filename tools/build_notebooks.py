@@ -34,28 +34,24 @@ def code_cell(source: str) -> dict:
 
 
 def build_ostforge_colab() -> dict:
-    intro_md = f"""# OSTForge 游戏配乐工作台｜Colab × Facebook MusicGen 版
+    intro_md = f"""# OSTForge 游戏配乐工作台｜Colab × MusicGen / Stable Audio Open 版
 
-在 Google Colab 上用免费 **T4** 或 **L4 / A100 GPU** 跑开源 **Facebook MusicGen** 模型，不用自己的显卡、无需任何付费 API Key，直接在浏览器里创作与后期精修游戏原声（OST）。
+在 Google Colab 上用免费 **T4** 或 **L4 / A100 GPU** 跑开源 **Facebook MusicGen** 或 **Stability AI Stable Audio Open 1.0**，不用自己的显卡、无需付费 API Key，直接在浏览器里创作与后期精修游戏原声（OST）。
 
-由上往下依序执行 ① → ② → ③ 即可。**执行阶段推荐选 T4（免费可用）或 L4 GPU**（`stereo-large` 推荐 L4 / A100）。
+由上往下依序执行 ① → ② → ③ 即可。**执行阶段推荐选 T4（免费可用）或 L4 GPU**（`musicgen-stereo-large` 推荐 L4 / A100）。
 
-| 步骤 | 做做什么 |
+| 步骤 | 做什么 |
 |---|---|
-| ① 检查环境＋安装 | 检查 GPU 与磁盘，拉取 OSTForge 代码、安装 Python/MusicGen 依赖并构建网页前端 |
-| ② 下载模型 | 从 Hugging Face 下载所选的 Facebook MusicGen 权重（默认 `musicgen-stereo-medium`，约 3.3 GB） |
-| ③ 启动＋打开网页 | 启动 FastAPI + MusicGen 后端，通过 Colab 内置代理直接打开工作台；生成作品可自动备份到 Google Drive |
+| ① 检查环境＋安装 | 检查 GPU 与磁盘，拉取 OSTForge 代码并安装 Python 音频推理依赖（前端已预构建） |
+| ② 下载模型 | 在下拉框任选 **Facebook MusicGen**（免认证）或 **Stability AI Stable Audio Open 1.0**（44.1kHz 立体声、单段最长 47s） |
+| ③ 启动＋打开网页 | 启动 FastAPI 后端并加载模型，通过 Colab 内置代理直接打开工作台；生成作品可自动备份到 Google Drive |
 | ③-b（备援） | 浏览器登录的 Google 账号与 Colab 不同时，改用 Cloudflare 临时公网网址 |
 | 🔍 排查日志 | 出问题时查看 GPU 显存、内存和服务端日志 |
 
-**工作台能做的事**
-- 🎼 **游戏场景模板与编曲参数**：题材、场景、情绪、BPM、调性、能量强度、配器编排、声部形式与 15s–120s 时长选择
-- 🖼 **概念图氛围解析**：上传游戏概念图/截图，本地自动分析色彩/张力（可选开启 BLIP 视觉描述）反推作曲参数
-- 🔁 **同主题变奏派生**：保留原曲调性与风格基因，一键生成战斗/探索/潜行等自适应变奏
-- 🎚 **录音棚级 Web Audio 精修**：三段 EQ、大厅/洞穴/教堂混响、淡入淡出、倍速、循环区间裁切与 WAV 导出
-- ⚖️ **A/B 同步对比台 & 本地作品库**：双槽位无缝切换对比，浏览器 IndexedDB + Google Drive 双重保存
-
-**Hugging Face 令牌（可选）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（唯读令牌即可）并开启「笔记本访问权限」，可避免高峰期下载限速。
+**⚠️ 使用 Stable Audio Open 1.0 的前置条件（仅选该模型时需要）**：
+1. 先在 Hugging Face 登录并点击同意协议：<https://huggingface.co/stabilityai/stable-audio-open-1.0>
+2. 在 Colab 左侧栏「🔑 密钥」新增 `HF_TOKEN`（唯读令牌）并开启「笔记本访问权限」。
+（如果只用 Facebook MusicGen，无需以上步骤。）
 
 最新版：<{REPO_WEB}>"""
 
@@ -107,9 +103,13 @@ else:
 print('✅ 环境安装完成！PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda)
 """
 
-    cell_2 = """#@title ② 下载 Facebook MusicGen 开源模型
-#@markdown 选择 MusicGen 模型：T4 (16GB) 推荐 `stereo-medium` 或 `stereo-small`；L4 (24GB) / A100 可选 `stereo-large`。
-MODEL_ID = "facebook/musicgen-stereo-medium"  #@param ["facebook/musicgen-stereo-small", "facebook/musicgen-stereo-medium", "facebook/musicgen-stereo-large", "facebook/musicgen-small", "facebook/musicgen-medium", "facebook/musicgen-large"]
+    cell_2 = """#@title ② 下载开源音乐模型（支持 Facebook MusicGen & Stability AI Stable Audio Open）
+#@markdown 选择音频生成模型：
+#@markdown - **Facebook MusicGen**（免认证）：T4 推荐 `musicgen-stereo-medium`；L4/A100 可选 `musicgen-stereo-large`。
+#@markdown - **Stable Audio Open 1.0**（44.1kHz 立体声，单段最长 47s）：需先在 HF 同意协议并在左侧「🔑 密钥」配置 `HF_TOKEN`。
+MODEL_ID = "facebook/musicgen-stereo-medium"  #@param ["facebook/musicgen-stereo-medium", "stabilityai/stable-audio-open-1.0", "facebook/musicgen-stereo-small", "facebook/musicgen-stereo-large", "facebook/musicgen-small", "facebook/musicgen-medium", "facebook/musicgen-large"]
+#@markdown 仅 Stable Audio Open 生效：扩散推理步数（100 步质量/速度均衡，50 步更快，150 步更精细）。
+STABLE_AUDIO_STEPS = 100  #@param {type:"slider", min:30, max:200, step:10}
 #@markdown 可选：启用开源视觉描述模型 BLIP（约 1 GB），让「概念图氛围解析」更精准识别画面内容。
 ENABLE_BLIP = False  #@param {type:"boolean"}
 #@markdown 可选：将模型缓存到「我的云端硬盘/OSTForge_models」，下次重开 Colab 无需重新从 HF 下载。
@@ -126,12 +126,23 @@ if USE_DRIVE_CACHE:
     os.environ['HF_HOME'] = str(hf_cache)
     print('💾 使用 Google Drive 模型缓存：', hf_cache)
 
-from transformers import AutoProcessor, MusicgenForConditionalGeneration
-
 t0 = time.time()
 print(f'⬇️ 正在拉取/验证模型：{MODEL_ID} ...')
-AutoProcessor.from_pretrained(MODEL_ID)
-MusicgenForConditionalGeneration.from_pretrained(MODEL_ID)
+
+if 'stable-audio' in MODEL_ID.lower():
+    if not os.environ.get('HF_TOKEN'):
+        raise RuntimeError(
+            'Stable Audio Open 1.0 是 Hugging Face 受限模型：\\n'
+            '1) 请先访问 https://huggingface.co/stabilityai/stable-audio-open-1.0 点击同意协议\\n'
+            '2) 在 Colab 左侧「🔑 密钥」添加 HF_TOKEN 并开启笔记本访问权限，然后重跑 ① 和 ②。'
+        )
+    import torch
+    from diffusers import StableAudioPipeline
+    StableAudioPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.float16)
+else:
+    from transformers import AutoProcessor, MusicgenForConditionalGeneration
+    AutoProcessor.from_pretrained(MODEL_ID)
+    MusicgenForConditionalGeneration.from_pretrained(MODEL_ID)
 
 if ENABLE_BLIP:
     from transformers import BlipProcessor, BlipForConditionalGeneration
@@ -183,6 +194,7 @@ DATA.mkdir(parents=True, exist_ok=True)
 env = dict(os.environ)
 env['OSTFORGE_PORT'] = str(PORT)
 env['OSTFORGE_MODEL'] = globals().get('MODEL_ID', 'facebook/musicgen-stereo-medium')
+env['OSTFORGE_SA_STEPS'] = str(globals().get('STABLE_AUDIO_STEPS', 100))
 env['OSTFORGE_DATA'] = str(DATA)
 env['OSTFORGE_ENABLE_BLIP'] = '1' if globals().get('ENABLE_BLIP', False) else '0'
 env['OSTFORGE_PRELOAD'] = '1'
