@@ -400,11 +400,44 @@ export function ComposerSidebar({
           </div>
         </section>
 
-        {/* Section 4: Narrative 2-3 Min Structure */}
-        <section className="p-4 space-y-2.5">
-          <h2 className="text-xs font-semibold text-[#D1D8E3]">
-            完整曲目叙事结构（2–3 分钟）
-          </h2>
+        {/* Section 4: Narrative Structure & Duration */}
+        <section className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold text-[#D1D8E3]">
+              曲目叙事结构与时长
+            </h2>
+            <span className="text-[11px] font-mono tabular-nums text-[#E5A024]">
+              {params.durationSeconds ?? 30}s
+            </span>
+          </div>
+
+          <div className="grid grid-cols-5 gap-1 p-1 rounded-md bg-[#0B0D10] border border-[#262E3B]">
+            {[15, 30, 60, 90, 120].map((sec) => {
+              const active = (params.durationSeconds ?? 30) === sec;
+              return (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() =>
+                    onChangeParams({...params, durationSeconds: sec})
+                  }
+                  className={`py-1.5 text-[11px] font-mono tabular-nums rounded transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#E5A024]/20 text-[#F4B942] font-semibold'
+                      : 'text-[#8B95A5] hover:text-[#D1D8E3]'
+                  }`}
+                >
+                  {sec}s
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[10px] text-[#6B7688] leading-relaxed">
+            {(params.durationSeconds ?? 30) <= 30
+              ? 'MusicGen 单段原生直出（30s 内最快、连贯度最高）'
+              : '多段叙事自动拼接与等功率交叉淡化（耗时较长）'}
+          </p>
+
           <select
             aria-label="选择完整曲目叙事结构"
             value={activeStructureId}
@@ -523,7 +556,7 @@ export function ComposerSidebar({
           ) : (
             <>
               <Sparkles className="w-4 h-4" />
-              生成完整配乐（2–3 分钟）
+              MusicGen 生成配乐（{params.durationSeconds ?? 30}s）
             </>
           )}
         </button>

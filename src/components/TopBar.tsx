@@ -1,11 +1,12 @@
 import {Plus} from 'lucide-react';
-import {WorkspaceTab} from '../types/studio';
+import {BackendHealth, WorkspaceTab} from '../types/studio';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   onNewTrack: () => void;
   trackCount: number;
+  backendHealth?: BackendHealth | null;
 }
 
 export function TopBar({
@@ -13,7 +14,11 @@ export function TopBar({
   onSelectTab,
   onNewTrack,
   trackCount,
+  backendHealth,
 }: TopBarProps) {
+  const shortModel = backendHealth?.model
+    ? backendHealth.model.replace(/^facebook\//, '')
+    : null;
   const navItems: Array<{id: WorkspaceTab; label: string}> = [
     {id: 'studio', label: '创作与精修'},
     {id: 'compare', label: 'A/B 对比台'},
@@ -24,15 +29,27 @@ export function TopBar({
   ];
 
   return (
-    <header className="h-14 shrink-0 bg-[#0B0D10] border-b border-[#262E3B] px-6 flex items-center justify-between gap-8">
-      {/* Zone 1: Single-element Brand Wordmark */}
-      <button
-        type="button"
-        onClick={() => onSelectTab('studio')}
-        className="text-base font-bold tracking-tight text-[#F8FAFC] hover:text-[#E5A024] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#E5A024] rounded-sm"
-      >
-        OSTForge
-      </button>
+    <header className="h-14 shrink-0 bg-[#0B0D10] border-b border-[#262E3B] px-6 flex items-center justify-between gap-6">
+      {/* Zone 1: Brand Wordmark + Engine Status */}
+      <div className="flex items-center gap-3 shrink-0">
+        <button
+          type="button"
+          onClick={() => onSelectTab('studio')}
+          className="text-base font-bold tracking-tight text-[#F8FAFC] hover:text-[#E5A024] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#E5A024] rounded-sm"
+        >
+          OSTForge
+        </button>
+        {shortModel && (
+          <span
+            title={`后端引擎：${backendHealth?.model}${backendHealth?.gpu ? ` · ${backendHealth.gpu}` : ''}`}
+            className="hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono rounded border border-[#262E3B] bg-[#13171D] text-[#8B95A5]"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[#2EC4B6]" />
+            {shortModel}
+            {backendHealth?.gpu ? ` · ${backendHealth.gpu.replace(/^NVIDIA\s+/i, '')}` : ''}
+          </span>
+        )}
+      </div>
 
       {/* Zone 2: Clean single-line text navigation */}
       <nav

@@ -20,6 +20,7 @@ import {WaveformEditor} from './components/WaveformEditor';
 import {SCENE_PRESETS} from './data/presets';
 import {
   analyzeConceptImage,
+  fetchBackendHealth,
   generateFullTrack,
   generateThemeVariation,
   urlOrFileToBase64,
@@ -39,6 +40,7 @@ import {
 } from './services/db';
 import {
   ABSlot,
+  BackendHealth,
   CompositionParams,
   DEFAULT_MIX_SETTINGS,
   MixSettings,
@@ -83,6 +85,9 @@ export default function App() {
   const [isGeneratingVariation, setIsGeneratingVariation] = useState(false);
   const [isExportingWav, setIsExportingWav] = useState(false);
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
+  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(
+    null
+  );
 
   // A/B compare slots
   const [slotAId, setSlotAId] = useState<string | null>(null);
@@ -107,9 +112,12 @@ export default function App() {
     setNotice({type, text});
   }, []);
 
-  // Load persisted tracks from IndexedDB on boot
+  // Load persisted tracks from IndexedDB and query backend health on boot
   useEffect(() => {
     let mounted = true;
+    fetchBackendHealth().then((info) => {
+      if (mounted && info) setBackendHealth(info);
+    });
     getAllTracks()
       .then((loaded) => {
         if (!mounted) return;
@@ -380,7 +388,8 @@ export default function App() {
 
   const handleGenerateTrack = async () => {
     setIsGenerating(true);
-    setGenerationStage('正在编排 2–3 分钟完整游戏乐谱与立体声母带...');
+    const targetSec = params.durationSeconds ?? 30;
+    setGenerationStage(`正在构建 ${targetSec} 秒游戏配乐编曲提示词...`);
     setNotice(null);
 
     try {
@@ -393,7 +402,12 @@ export default function App() {
         imagePayload = {base64: img.base64, mimeType: img.mimeType};
       }
 
-      setGenerationStage('Lyria Pro 正在渲染完整主题曲音轨（约需 20–45 秒）...');
+      const modelLabel = backendHealth?.model
+        ? backendHealth.model.replace(/^facebook\//, '')
+        : 'MusicGen';
+      setGenerationStage(
+        `${modelLabel} 正在 GPU 上渲染 ${targetSec} 秒音轨（请稍候）...`
+      );
       const result = await generateFullTrack(params, imagePayload);
 
       setGenerationStage('正在解码波形并写入本地作品库...');
@@ -618,6 +632,7 @@ export default function App() {
           setConceptImagePreview(SCENE_PRESETS[0].conceptImageUrl ?? null);
         }}
         trackCount={tracks.length}
+        backendHealth={backendHealth}
       />
 
       {/* Actionable Notice Strip */}

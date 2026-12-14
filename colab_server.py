@@ -1,0 +1,707 @@
+"""OSTForge Colab Backend Server — powered by Facebook MusicGen (Hugging Face Transformers).
+
+Serves both the `/api/music/*` endpoints and the built React SPA (`dist/`).
+Designed for Google Colab (T4 / L4 / A100) and local GPU environments.
+"""
+
+from __future__ import annotations
+
+import base64
+import gc
+import io
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, List, Optional
+
+import numpy as np
+import scipy.io.wavfile as wavfile
+import torch
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from PIL import Image, ImageFilter, ImageStat
+from pydantic import BaseModel, Field
+
+ROOT_DIR = Path(__file__).resolve().parent
+DIST_DIR = ROOT_DIR / "dist"
+
+PORT = int(os.environ.get("OSTFORGE_PORT", "8190"))
+MODEL_ID = os.environ.get("OSTFORGE_MODEL", "facebook/musicgen-stereo-medium")
+DATA_DIR_ENV = os.environ.get("OSTFORGE_DATA", "").strip()
+DATA_DIR = Path(DATA_DIR_ENV) if DATA_DIR_ENV else None
+ENABLE_BLIP = os.environ.get("OSTFORGE_ENABLE_BLIP", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+BLIP_MODEL_ID = os.environ.get(
+    "OSTFORGE_BLIP_MODEL", "Salesforce/blip-image-captioning-base"
+)
+
+# ---------------------------------------------------------------------------
+# Chinese -> English MusicGen Prompt Translation Maps
+# ---------------------------------------------------------------------------
+GENRE_MAP = {
+    "暗黑奇幻 RPG": "dark fantasy action RPG video game soundtrack",
+    "赛博科幻": "cyberpunk sci-fi futuristic video game soundtrack",
+    "东方仙侠": "eastern xianxia fantasy martial arts video game soundtrack",
+    "像素冒险": "retro 16-bit pixel adventure JRPG video game soundtrack",
+    "史诗管弦": "epic cinematic orchestral AAA video game soundtrack",
+    "末日废土": "post-apocalyptic wasteland survival video game soundtrack",
+    "治愈独立": "cozy heartwarming indie adventure video game soundtrack",
+}
+
+MOOD_MAP = {
+    "史诗壮阔": "epic, grand, heroic, soaring, triumphant",
+    "压迫紧张": "tense, oppressive, ominous, suspenseful, urgent",
+    "神秘空灵": "mysterious, ethereal, atmospheric, enigmatic",
+    "悲壮史诗": "tragic, solemn, dramatic, emotional, poignant",
+    "热血激昂": "intense, energetic, adrenaline-pumping, heroic, driving",
+    "静谧治愈": "peaceful, gentle, warm, serene, nostalgic",
+    "赛博冷冽": "cold, nocturnal, neon-lit, sleek, moody electronic",
+}
+
+INSTRUMENT_MAP = {
+    "交响弦乐": "sweeping orchestral strings",
+    "史诗铜管": "epic brass horns and trombones",
+    "战鼓打击乐": "thunderous war drums and cinematic taiko percussion",
+    "独奏钢琴": "expressive solo piano",
+    "模拟合成器": "warm analog synthesizers and arpeggiated pads",
+    "低音脉冲贝斯": "pulsing sub-bass and driving synth bass",
+    "古筝琵琶": "traditional Chinese guzheng and pipa plucking",
+    "竹笛箫声": "expressive Chinese bamboo flute (dizi and xiao)",
+    "空灵女声吟唱": "ethereal wordless female vocalize",
+    "史诗大合唱": "grand epic wordless choir",
+    "8-bit 芯片音色": "8-bit chiptune square wave and retro synth leads",
+    "原声吉他": "warm acoustic fingerstyle guitar",
+}
+
+VOCAL_MAP = {
+    "instrumental": "strictly instrumental, no vocals, no lyrics",
+    "choir": "with atmospheric wordless epic choir harmonic layer, no spoken lyrics",
+    "theme_vocal": "with expressive melodic vocalize lead and rich cinematic arrangement",
+}
+
+# ---------------------------------------------------------------------------
+# Model Singletons (Lazy-loaded & GPU-locked)
+# ---------------------------------------------------------------------------
+_gen_lock = threading.Lock()
+_musicgen_processor: Any = None
+_musicgen_model: Any = None
+_musicgen_device: str = "cuda" if torch.cuda.is_available() else "cpu"
+_musicgen_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+
+_blip_processor: Any = None
+_blip_model: Any = None
+
+
+def _get_gpu_info() -> dict[str, Any]:
+    if not torch.cuda.is_available():
+        return {"device": "cpu", "gpu": "CPU (No CUDA)", "vramGb": 0.0}
+    props = torch.cuda.get_device_properties(0)
+    return {
+        "device": "cuda",
+        "gpu": torch.cuda.get_device_name(0),
+        "vramGb": round(props.total_memory / (1024**3), 1),
+    }
+
+
+def _load_musicgen():
+    global _musicgen_processor, _musicgen_model
+    if _musicgen_model is not None and _musicgen_processor is not None:
+        return _musicgen_processor, _musicgen_model
+
+    from transformers import AutoProcessor, MusicgenForConditionalGeneration
+
+    print(f"[OSTForge] Loading MusicGen model: {MODEL_ID} on {_musicgen_device} ({_musicgen_dtype})...")
+    t0 = time.time()
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
+    model = MusicgenForConditionalGeneration.from_pretrained(
+        MODEL_ID,
+        torch_dtype=_musicgen_dtype,
+    )
+    model.to(_musicgen_device)
+    model.eval()
+    _musicgen_processor = processor
+    _musicgen_model = model
+    print(f"[OSTForge] MusicGen loaded in {time.time() - t0:.1f}s")
+    return _musicgen_processor, _musicgen_model
+
+
+def _load_blip():
+    global _blip_processor, _blip_model
+    if _blip_model is not None and _blip_processor is not None:
+        return _blip_processor, _blip_model
+
+    from transformers import BlipForConditionalGeneration, BlipProcessor
+
+    print(f"[OSTForge] Loading BLIP captioner: {BLIP_MODEL_ID}...")
+    processor = BlipProcessor.from_pretrained(BLIP_MODEL_ID)
+    model = BlipForConditionalGeneration.from_pretrained(
+        BLIP_MODEL_ID,
+        torch_dtype=_musicgen_dtype,
+    ).to(_musicgen_device)
+    model.eval()
+    _blip_processor = processor
+    _blip_model = model
+    return _blip_processor, _blip_model
+
+
+# ---------------------------------------------------------------------------
+# Prompt Builders
+# ---------------------------------------------------------------------------
+class CompositionPayload(BaseModel):
+    title: Optional[str] = ""
+    genre: str = "暗黑奇幻 RPG"
+    scene: str = ""
+    mood: str = "史诗壮阔"
+    energy: int = Field(default=75, ge=0, le=100)
+    bpm: int = Field(default=110, ge=50, le=200)
+    musicalKey: str = "D Minor"
+    instruments: List[str] = Field(default_factory=list)
+    vocalMode: str = "instrumental"
+    structure: List[str] = Field(default_factory=list)
+    customPrompt: Optional[str] = ""
+    durationSeconds: int = Field(default=30, ge=8, le=120)
+    guidanceScale: float = Field(default=3.0, ge=1.0, le=8.0)
+    imageBase64: Optional[str] = None
+    imageMimeType: Optional[str] = None
+
+
+class AnalyzeImagePayload(BaseModel):
+    imageBase64: str
+    imageMimeType: str = "image/jpeg"
+
+
+class VariationPayload(BaseModel):
+    originalParams: CompositionPayload
+    originalPrompt: Optional[str] = ""
+    variationType: str = "变奏"
+    variationDirection: str
+    targetBpm: Optional[int] = None
+    targetEnergy: Optional[int] = None
+    durationSeconds: Optional[int] = None
+
+
+def _translate_instruments(instruments: List[str]) -> str:
+    if not instruments:
+        return "orchestral strings, cinematic brass, percussion"
+    mapped = [INSTRUMENT_MAP.get(item, item) for item in instruments]
+    return ", ".join(mapped)
+
+
+def _energy_descriptor(energy: int) -> str:
+    if energy >= 80:
+        return "high-intensity, powerful, full dynamic impact, dramatic crescendo"
+    if energy >= 55:
+        return "medium-high driving momentum, clear rhythmic pulse, rich layers"
+    if energy >= 35:
+        return "moderate pacing, atmospheric, evolving motifs"
+    return "calm, restrained, spacious, delicate, ambient"
+
+
+def _clean_english_hint(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    # MusicGen understands English best; keep ASCII/English cues cleanly
+    # while still passing through short user notes if present.
+    return stripped
+
+
+def build_musicgen_prompt(params: CompositionPayload, stage_hint: Optional[str] = None) -> str:
+    genre_en = GENRE_MAP.get(params.genre, params.genre or "cinematic video game soundtrack")
+    mood_en = MOOD_MAP.get(params.mood, params.mood or "epic, atmospheric")
+    instruments_en = _translate_instruments(params.instruments)
+    energy_en = _energy_descriptor(params.energy)
+    vocal_en = VOCAL_MAP.get(params.vocalMode, VOCAL_MAP["instrumental"])
+
+    parts = [
+        f"{genre_en}, {mood_en}",
+        f"{params.bpm} BPM, key of {params.musicalKey}",
+        f"featuring {instruments_en}",
+        energy_en,
+        vocal_en,
+        "high quality studio mastering, wide stereo mix",
+    ]
+    if stage_hint:
+        parts.insert(1, f"musical section: {stage_hint}")
+
+    custom = _clean_english_hint(params.customPrompt)
+    if custom and re.search(r"[A-Za-z]{3,}", custom):
+        parts.append(custom)
+
+    return ", ".join(p for p in parts if p)
+
+
+def build_variation_prompt(payload: VariationPayload) -> str:
+    orig = payload.originalParams
+    bpm = payload.targetBpm if payload.targetBpm is not None else orig.bpm
+    energy = payload.targetEnergy if payload.targetEnergy is not None else orig.energy
+    genre_en = GENRE_MAP.get(orig.genre, orig.genre or "video game soundtrack")
+    instruments_en = _translate_instruments(orig.instruments)
+    energy_en = _energy_descriptor(energy)
+    vocal_en = VOCAL_MAP.get(orig.vocalMode, VOCAL_MAP["instrumental"])
+
+    parts = [
+        f"{genre_en} adaptive theme variation",
+        f"{bpm} BPM, key of {orig.musicalKey}",
+        f"featuring {instruments_en}",
+        energy_en,
+        payload.variationDirection.strip(),
+        vocal_en,
+        "high quality studio mastering, wide stereo mix",
+    ]
+    return ", ".join(p for p in parts if p)
+
+
+# ---------------------------------------------------------------------------
+# Audio Synthesis & Post-Processing
+# ---------------------------------------------------------------------------
+def _generate_segment(
+    processor: Any,
+    model: Any,
+    prompt: str,
+    seconds: float,
+    guidance_scale: float = 3.0,
+) -> tuple[np.ndarray, int]:
+    """Generate a single MusicGen audio segment up to ~30 seconds.
+
+    Returns `(audio_float32, sample_rate)` where `audio_float32` has shape `(samples, channels)`.
+    """
+    sample_rate = int(model.config.audio_encoder.sampling_rate)
+    frame_rate = float(getattr(model.config.audio_encoder, "frame_rate", 50))
+    # MusicGen single-pass limit is ~1503 tokens (~30s)
+    max_new_tokens = max(128, min(1500, int(round(seconds * frame_rate))))
+
+    inputs = processor(
+        text=[prompt],
+        padding=True,
+        return_tensors="pt",
+    ).to(_musicgen_device)
+
+    with torch.inference_mode():
+        audio_values = model.generate(
+            **inputs,
+            do_sample=True,
+            guidance_scale=guidance_scale,
+            max_new_tokens=max_new_tokens,
+        )
+
+    # Shape from transformers:
+    # - mono: (batch=1, channels=1, samples)
+    # - stereo: (batch=1, channels=2, samples)
+    arr = audio_values[0].detach().float().cpu().numpy()
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    else:
+        # (channels, samples) -> (samples, channels)
+        arr = arr.T
+    return arr, sample_rate
+
+
+def _crossfade_segments(segments: List[np.ndarray], sample_rate: int, fade_sec: float = 2.0) -> np.ndarray:
+    if len(segments) == 1:
+        return segments[0]
+
+    fade_samples = int(fade_sec * sample_rate)
+    result = segments[0]
+    for nxt in segments[1:]:
+        overlap = min(fade_samples, len(result) // 3, len(nxt) // 3)
+        if overlap <= 0:
+            result = np.concatenate([result, nxt], axis=0)
+            continue
+        t = np.linspace(0.0, np.pi / 2.0, overlap, dtype=np.float32)[:, None]
+        fade_out = np.cos(t)
+        fade_in = np.sin(t)
+        blended = result[-overlap:] * fade_out + nxt[:overlap] * fade_in
+        result = np.concatenate([result[:-overlap], blended, nxt[overlap:]], axis=0)
+    return result
+
+
+def _encode_wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
+    # Peak normalize to -0.5 dBFS to keep loudness consistent without clipping
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 1e-6:
+        audio = audio * (0.94 / peak)
+    audio = np.clip(audio, -1.0, 1.0)
+    pcm16 = (audio * 32767.0).astype(np.int16)
+    if pcm16.ndim == 2 and pcm16.shape[1] == 1:
+        pcm16 = pcm16[:, 0]
+
+    buf = io.BytesIO()
+    wavfile.write(buf, sample_rate, pcm16)
+    return buf.getvalue()
+
+
+def _save_to_data_dir(wav_bytes: bytes, title: str, meta: dict[str, Any]) -> None:
+    if DATA_DIR is None:
+        return
+    try:
+        tracks_dir = DATA_DIR / "tracks"
+        tracks_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_title = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title or "ostforge")[:40].strip("_")
+        stem = f"{stamp}_{safe_title or 'track'}"
+        (tracks_dir / f"{stem}.wav").write_bytes(wav_bytes)
+        (tracks_dir / f"{stem}.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except Exception as exc:
+        print(f"[OSTForge] Warning: failed to persist track to {DATA_DIR}: {exc}")
+
+
+def synthesize_track(
+    base_prompt: str,
+    duration_seconds: int,
+    guidance_scale: float = 3.0,
+    structure: Optional[List[str]] = None,
+) -> tuple[bytes, int, float]:
+    with _gen_lock:
+        processor, model = _load_musicgen()
+
+        # Single pass for <= 30s; multi-section crossfade for > 30s
+        if duration_seconds <= 30:
+            audio, sr = _generate_segment(
+                processor, model, base_prompt, float(duration_seconds), guidance_scale
+            )
+        else:
+            fade_sec = 2.0
+            # Target ~28s chunks so each pass stays safely within 1500 tokens
+            chunk_len = 28.0
+            num_chunks = max(2, int(np.ceil((duration_seconds + fade_sec) / (chunk_len - fade_sec))))
+            num_chunks = min(num_chunks, 5)
+            per_chunk = min(30.0, (duration_seconds + fade_sec * (num_chunks - 1)) / num_chunks)
+
+            default_stages = [
+                "atmospheric opening intro",
+                "thematic development with fuller arrangement",
+                "dramatic emotional climax peak",
+                "resonant outro and resolution",
+            ]
+            stage_hints = default_stages
+            segments: List[np.ndarray] = []
+            sr = int(model.config.audio_encoder.sampling_rate)
+            for idx in range(num_chunks):
+                stage_text = stage_hints[min(idx, len(stage_hints) - 1)]
+                seg_prompt = f"{base_prompt}, {stage_text}"
+                seg_audio, sr = _generate_segment(
+                    processor, model, seg_prompt, per_chunk, guidance_scale
+                )
+                segments.append(seg_audio)
+            audio = _crossfade_segments(segments, sr, fade_sec=fade_sec)
+            # Trim to exact requested duration if slightly longer
+            target_samples = int(duration_seconds * sr)
+            if len(audio) > target_samples:
+                audio = audio[:target_samples]
+
+        wav_bytes = _encode_wav_bytes(audio, sr)
+        actual_duration = round(len(audio) / float(sr), 2)
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        gc.collect()
+        return wav_bytes, sr, actual_duration
+
+
+# ---------------------------------------------------------------------------
+# Concept Image Local Atmosphere Analyzer (PIL + Optional BLIP)
+# ---------------------------------------------------------------------------
+def _analyze_image_locally(image: Image.Image) -> dict[str, Any]:
+    rgb = image.convert("RGB").resize((256, 256))
+    hsv = rgb.convert("HSV")
+    arr = np.asarray(rgb, dtype=np.float32) / 255.0
+    hsv_arr = np.asarray(hsv, dtype=np.float32) / 255.0
+
+    brightness = float(np.mean(hsv_arr[:, :, 2]))
+    saturation = float(np.mean(hsv_arr[:, :, 1]))
+    contrast = float(np.std(hsv_arr[:, :, 2]))
+
+    r_mean, g_mean, b_mean = float(arr[:, :, 0].mean()), float(arr[:, :, 1].mean()), float(arr[:, :, 2].mean())
+    warmth = r_mean - b_mean
+
+    edges = rgb.convert("L").filter(ImageFilter.FIND_EDGES)
+    edge_energy = float(ImageStat.Stat(edges).mean[0]) / 255.0
+
+    caption = ""
+    if ENABLE_BLIP:
+        try:
+            with _gen_lock:
+                blip_proc, blip_model = _load_blip()
+                inputs = blip_proc(images=rgb, return_tensors="pt").to(
+                    _musicgen_device, _musicgen_dtype
+                )
+                with torch.inference_mode():
+                    out_ids = blip_model.generate(**inputs, max_new_tokens=30)
+                caption = blip_proc.decode(out_ids[0], skip_special_tokens=True).strip()
+        except Exception as exc:
+            print(f"[OSTForge] BLIP caption skipped: {exc}")
+
+    cap_lower = caption.lower()
+
+    # Semantic + color heuristic mapping to OSTForge presets
+    if any(k in cap_lower for k in ("cyber", "neon", "city", "robot", "futuristic", "sci-fi")) or (
+        brightness < 0.45 and b_mean > r_mean + 0.06 and saturation > 0.35
+    ):
+        genre = "赛博科幻"
+        mood = "赛博冷冽"
+        musical_key = "F# Minor"
+        bpm = int(112 + min(26, edge_energy * 80))
+        energy = int(68 + min(24, contrast * 60))
+        instruments = ["模拟合成器", "低音脉冲贝斯", "交响弦乐", "战鼓打击乐"]
+        vocal_mode = "instrumental"
+        title = "霓虹深渊序曲"
+        scene = "赛博都市霓虹雨夜潜行与探索"
+        custom_prompt = "Cold nocturnal synth pads, pulsing sub-bass, sleek cyberpunk atmosphere with cinematic tension."
+    elif any(k in cap_lower for k in ("mountain", "temple", "mist", "cloud", "chinese", "bamboo", "pagoda")) or (
+        0.42 <= brightness <= 0.72 and saturation < 0.32 and g_mean >= r_mean - 0.03
+    ):
+        genre = "东方仙侠"
+        mood = "神秘空灵"
+        musical_key = "A Minor"
+        bpm = int(78 + min(18, edge_energy * 50))
+        energy = int(46 + min(24, contrast * 55))
+        instruments = ["古筝琵琶", "竹笛箫声", "交响弦乐", "空灵女声吟唱"]
+        vocal_mode = "choir"
+        title = "云海问剑录"
+        scene = "云雾缭绕的仙山古道与秘境探索"
+        custom_prompt = "Ethereal guzheng and bamboo flute melodies over lush strings, misty eastern fantasy atmosphere."
+    elif any(k in cap_lower for k in ("forest", "meadow", "village", "sunny", "flower", "garden", "cute")) or (
+        brightness > 0.58 and warmth >= -0.02
+    ):
+        genre = "治愈独立"
+        mood = "静谧治愈"
+        musical_key = "G Major"
+        bpm = int(84 + min(18, edge_energy * 45))
+        energy = int(38 + min(20, saturation * 45))
+        instruments = ["独奏钢琴", "原声吉他", "交响弦乐", "竹笛箫声"]
+        vocal_mode = "instrumental"
+        title = "微风与晨光小镇"
+        scene = "温暖明亮的自然村落与悠闲探索"
+        custom_prompt = "Warm acoustic guitar and gentle solo piano with airy strings, peaceful and nostalgic indie atmosphere."
+    elif brightness < 0.36:
+        genre = "暗黑奇幻 RPG"
+        mood = "压迫紧张" if contrast > 0.22 else "悲壮史诗"
+        musical_key = "D Minor"
+        bpm = int(96 + min(34, edge_energy * 90))
+        energy = int(72 + min(22, contrast * 65))
+        instruments = ["交响弦乐", "史诗铜管", "战鼓打击乐", "史诗大合唱"]
+        vocal_mode = "choir"
+        title = "黑曜王城挽歌"
+        scene = "阴郁宏大的暗黑古堡与 Boss 战前夕"
+        custom_prompt = "Ominous orchestral strings, heavy war drums, dark brass swells and solemn epic choir."
+    else:
+        genre = "史诗管弦"
+        mood = "史诗壮阔"
+        musical_key = "C Minor"
+        bpm = int(104 + min(28, edge_energy * 75))
+        energy = int(66 + min(24, contrast * 60))
+        instruments = ["交响弦乐", "史诗铜管", "战鼓打击乐", "独奏钢琴"]
+        vocal_mode = "instrumental"
+        title = "星海远征主题曲"
+        scene = "宏大世界观主界面与史诗冒险启程"
+        custom_prompt = "Sweeping cinematic orchestra with heroic brass fanfares, soaring strings and driving percussion."
+
+    if caption:
+        custom_prompt = f"Inspired by scene ({caption}): {custom_prompt}"
+
+    return {
+        "title": title,
+        "genre": genre,
+        "scene": scene,
+        "mood": mood,
+        "energy": max(15, min(98, energy)),
+        "bpm": max(64, min(176, bpm)),
+        "musicalKey": musical_key,
+        "instruments": instruments,
+        "vocalMode": vocal_mode,
+        "customPrompt": custom_prompt,
+    }
+
+
+# ---------------------------------------------------------------------------
+# FastAPI Application
+# ---------------------------------------------------------------------------
+app = FastAPI(title="OSTForge MusicGen Colab Server")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    gpu_info = _get_gpu_info()
+    return {
+        "ok": True,
+        "engine": "musicgen",
+        "model": MODEL_ID,
+        "modelLoaded": _musicgen_model is not None,
+        "blipEnabled": ENABLE_BLIP,
+        "dataDir": str(DATA_DIR) if DATA_DIR else None,
+        **gpu_info,
+    }
+
+
+@app.post("/api/music/analyze-image")
+def analyze_image(payload: AnalyzeImagePayload) -> dict[str, Any]:
+    try:
+        raw = base64.b64decode(payload.imageBase64)
+        img = Image.open(io.BytesIO(raw))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无法解析上传的概念图：{exc}") from exc
+
+    analysis = _analyze_image_locally(img)
+    return {"analysis": analysis}
+
+
+@app.post("/api/music/generate")
+def generate_music(payload: CompositionPayload) -> dict[str, Any]:
+    if not payload.genre and not (payload.customPrompt or "").strip():
+        raise HTTPException(status_code=400, detail="请至少选择游戏题材或输入配乐描述。")
+
+    resolved_prompt = build_musicgen_prompt(payload)
+    try:
+        wav_bytes, sample_rate, actual_duration = synthesize_track(
+            base_prompt=resolved_prompt,
+            duration_seconds=payload.durationSeconds,
+            guidance_scale=payload.guidanceScale,
+            structure=payload.structure,
+        )
+    except torch.cuda.OutOfMemoryError as exc:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        raise HTTPException(
+            status_code=500,
+            detail="GPU 显存不足（OOM），请尝试缩短生成时长或在 Colab ② 中切换更小的 MusicGen 模型（如 stereo-small / stereo-medium）。",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"MusicGen 生成失败：{exc}") from exc
+
+    title = (payload.title or "").strip() or f"{payload.genre}_{payload.mood}"
+    _save_to_data_dir(
+        wav_bytes,
+        title,
+        {
+            "title": title,
+            "model": MODEL_ID,
+            "sampleRate": sample_rate,
+            "durationSeconds": actual_duration,
+            "resolvedPrompt": resolved_prompt,
+            "params": payload.model_dump(exclude={"imageBase64", "imageMimeType"}),
+        },
+    )
+
+    audio_b64 = base64.b64encode(wav_bytes).decode("ascii")
+    return {
+        "audioDataUrl": f"data:audio/wav;base64,{audio_b64}",
+        "mimeType": "audio/wav",
+        "lyrics": "",
+        "resolvedPrompt": resolved_prompt,
+        "model": MODEL_ID,
+        "sampleRate": sample_rate,
+        "durationSeconds": actual_duration,
+    }
+
+
+@app.post("/api/music/variation")
+def generate_variation(payload: VariationPayload) -> dict[str, Any]:
+    if not payload.variationDirection.strip():
+        raise HTTPException(status_code=400, detail="缺少变奏方向描述。")
+
+    resolved_prompt = build_variation_prompt(payload)
+    duration_seconds = payload.durationSeconds or payload.originalParams.durationSeconds or 30
+    try:
+        wav_bytes, sample_rate, actual_duration = synthesize_track(
+            base_prompt=resolved_prompt,
+            duration_seconds=duration_seconds,
+            guidance_scale=payload.originalParams.guidanceScale,
+            structure=payload.originalParams.structure,
+        )
+    except torch.cuda.OutOfMemoryError as exc:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        raise HTTPException(
+            status_code=500,
+            detail="GPU 显存不足（OOM），请缩短时长或换用更小的 MusicGen 模型。",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"MusicGen 变奏生成失败：{exc}") from exc
+
+    title = f"{payload.originalParams.title or 'Track'}_{payload.variationType}"
+    _save_to_data_dir(
+        wav_bytes,
+        title,
+        {
+            "title": title,
+            "model": MODEL_ID,
+            "variationType": payload.variationType,
+            "sampleRate": sample_rate,
+            "durationSeconds": actual_duration,
+            "resolvedPrompt": resolved_prompt,
+        },
+    )
+
+    audio_b64 = base64.b64encode(wav_bytes).decode("ascii")
+    return {
+        "audioDataUrl": f"data:audio/wav;base64,{audio_b64}",
+        "mimeType": "audio/wav",
+        "lyrics": "",
+        "resolvedPrompt": resolved_prompt,
+        "model": MODEL_ID,
+        "sampleRate": sample_rate,
+        "durationSeconds": actual_duration,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Static SPA Serving (dist/)
+# ---------------------------------------------------------------------------
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str):
+    if full_path.startswith("api/"):
+        return JSONResponse({"error": "Not Found"}, status_code=404)
+
+    if not DIST_DIR.is_dir():
+        return JSONResponse(
+            {
+                "error": "前端尚未构建（缺少 dist/ 目录）。请先运行 npm install && npm run build。"
+            },
+            status_code=503,
+        )
+
+    requested = (DIST_DIR / full_path).resolve()
+    if (
+        full_path
+        and requested.is_file()
+        and str(requested).startswith(str(DIST_DIR.resolve()))
+    ):
+        return FileResponse(requested)
+
+    index_html = DIST_DIR / "index.html"
+    if index_html.is_file():
+        return FileResponse(index_html)
+    return JSONResponse({"error": "index.html not found in dist/"}, status_code=404)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    print(f"[OSTForge] Starting server on http://0.0.0.0:{PORT}")
+    print(f"[OSTForge] Model: {MODEL_ID} | Device: {_musicgen_device} | DataDir: {DATA_DIR}")
+    if os.environ.get("OSTFORGE_PRELOAD", "1") == "1":
+        try:
+            _load_musicgen()
+        except Exception as exc:
+            print(f"[OSTForge] Deferred model loading (will load on first request): {exc}")
+    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")

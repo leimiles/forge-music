@@ -1,4 +1,14 @@
-import {CompositionParams, VocalMode} from '../types/studio';
+import {BackendHealth, CompositionParams, VocalMode} from '../types/studio';
+
+export async function fetchBackendHealth(): Promise<BackendHealth | null> {
+  try {
+    const res = await fetch('/api/health');
+    if (!res.ok) return null;
+    return (await res.json()) as BackendHealth;
+  } catch {
+    return null;
+  }
+}
 
 export interface AnalyzedConceptParams {
   title: string;
@@ -81,7 +91,7 @@ export async function analyzeConceptImage(
   });
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || '概念图氛围解析失败');
+    throw new Error(data.error || data.detail || '概念图氛围解析失败');
   }
   return data.analysis as AnalyzedConceptParams;
 }
@@ -95,6 +105,7 @@ export async function generateFullTrack(
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       ...params,
+      durationSeconds: params.durationSeconds ?? 30,
       imageBase64: imagePayload?.base64,
       imageMimeType: imagePayload?.mimeType,
     }),
@@ -102,7 +113,7 @@ export async function generateFullTrack(
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || '配乐生成失败');
+    throw new Error(data.error || data.detail || '配乐生成失败');
   }
 
   return {
@@ -129,7 +140,7 @@ export async function generateThemeVariation(payload: {
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || 'AI 主题变奏生成失败');
+    throw new Error(data.error || data.detail || 'AI 主题变奏生成失败');
   }
 
   return {

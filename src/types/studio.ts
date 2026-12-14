@@ -19,6 +19,17 @@ export interface CompositionParams {
   structure: string[];
   customPrompt: string;
   conceptImageUrl?: string;
+  durationSeconds?: number; // 15 - 120 seconds (MusicGen)
+}
+
+export interface BackendHealth {
+  ok: boolean;
+  engine?: string;
+  model?: string;
+  gpu?: string;
+  vramGb?: number;
+  modelLoaded?: boolean;
+  dataDir?: string | null;
 }
 
 export interface MixSettings {

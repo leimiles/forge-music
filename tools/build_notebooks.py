@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Generate OSTForge_Colab.ipynb for Google Colab deployment.
+
+Usage:
+    python3 tools/build_notebooks.py
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO_URL = "https://github.com/leimiles/forge-music.git"
+REPO_WEB = "https://github.com/leimiles/forge-music"
+
+
+def md_cell(source: str) -> dict:
+    return {
+        "cell_type": "markdown",
+        "metadata": {},
+        "source": source,
+    }
+
+
+def code_cell(source: str) -> dict:
+    return {
+        "cell_type": "code",
+        "metadata": {"cellView": "form"},
+        "execution_count": None,
+        "outputs": [],
+        "source": source,
+    }
+
+
+def build_ostforge_colab() -> dict:
+    intro_md = f"""# OSTForge 游戏配乐工作台｜Colab × Facebook MusicGen 版
+
+在 Google Colab 上用免费 **T4** 或 **L4 / A100 GPU** 跑开源 **Facebook MusicGen** 模型，不用自己的显卡、无需任何付费 API Key，直接在浏览器里创作与后期精修游戏原声（OST）。
+
+由上往下依序执行 ① → ② → ③ 即可。**执行阶段推荐选 T4（免费可用）或 L4 GPU**（`stereo-large` 推荐 L4 / A100）。
+
+| 步骤 | 做做什么 |
+|---|---|
+| ① 检查环境＋安装 | 检查 GPU 与磁盘，拉取 OSTForge 代码、安装 Python/MusicGen 依赖并构建网页前端 |
+| ② 下载模型 | 从 Hugging Face 下载所选的 Facebook MusicGen 权重（默认 `musicgen-stereo-medium`，约 3.3 GB） |
+| ③ 启动＋打开网页 | 启动 FastAPI + MusicGen 后端，通过 Colab 内置代理直接打开工作台；生成作品可自动备份到 Google Drive |
+| ③-b（备援） | 浏览器登录的 Google 账号与 Colab 不同时，改用 Cloudflare 临时公网网址 |
+| 🔍 排查日志 | 出问题时查看 GPU 显存、内存和服务端日志 |
+
+**工作台能做的事**
+- 🎼 **游戏场景模板与编曲参数**：题材、场景、情绪、BPM、调性、能量强度、配器编排、声部形式与 15s–120s 时长选择
+- 🖼 **概念图氛围解析**：上传游戏概念图/截图，本地自动分析色彩/张力（可选开启 BLIP 视觉描述）反推作曲参数
+- 🔁 **同主题变奏派生**：保留原曲调性与风格基因，一键生成战斗/探索/潜行等自适应变奏
+- 🎚 **录音棚级 Web Audio 精修**：三段 EQ、大厅/洞穴/教堂混响、淡入淡出、倍速、循环区间裁切与 WAV 导出
+- ⚖️ **A/B 同步对比台 & 本地作品库**：双槽位无缝切换对比，浏览器 IndexedDB + Google Drive 双重保存
+
+**Hugging Face 令牌（可选）**：左侧栏「🔑 密钥」新增 `HF_TOKEN`（唯读令牌即可）并开启「笔记本访问权限」，可避免高峰期下载限速。
+
+最新版：<{REPO_WEB}>"""
+
+    cell_1 = f"""#@title ① 检查环境＋安装依赖与构建前端（无 GPU 会直接停下）
+import torch, shutil, subprocess, sys, os
+from pathlib import Path
+
+if not torch.cuda.is_available():
+    raise RuntimeError('未检测到 GPU：请到「代码执行程序 → 更改运行时类型」选择 T4 / L4 / A100 GPU，再重跑这格')
+
+vram_gb = round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1)
+free_gb = round(shutil.disk_usage('/content').free / 2**30, 1)
+print('GPU:', torch.cuda.get_device_name(0), '| VRAM:', vram_gb, 'GiB | 可用磁盘:', free_gb, 'GiB')
+if free_gb < 15:
+    raise RuntimeError('磁盘可用空间不足 15 GiB，请更换运行时环境。')
+
+try:
+    from google.colab import userdata
+    token = userdata.get('HF_TOKEN')
+    if token:
+        os.environ['HF_TOKEN'] = token
+        print('✅ 已读取 HF_TOKEN')
+except Exception:
+    print('ℹ️ 未配置 HF_TOKEN，将使用匿名下载（一般足够，高峰期可能限速）')
+
+APP = Path('/content/forge-music')
+if not APP.exists():
+    subprocess.run(['git', 'clone', '--depth', '1', '{REPO_URL}', str(APP)], check=True)
+else:
+    subprocess.run(['git', '-C', str(APP), 'pull', '--ff-only'], check=False)
+
+print('📦 安装 Python / MusicGen 依赖...')
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(APP / 'requirements-colab.txt')], check=True)
+
+# 确保 Node.js 可用并构建 React 前端
+node_bin = shutil.which('node')
+if not node_bin:
+    print('📦 未检测到 Node.js，正在安装 Node 20...')
+    subprocess.run('curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y -qq nodejs', shell=True, check=True)
+
+print('🔨 构建 OSTForge 前端 (Vite)...')
+subprocess.run(['npm', 'install', '--no-audit', '--no-fund'], cwd=str(APP), check=True)
+subprocess.run(['npm', 'run', 'build'], cwd=str(APP), check=True)
+
+print('✅ 环境安装与前端构建完成！PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda)
+"""
+
+    cell_2 = """#@title ② 下载 Facebook MusicGen 开源模型
+#@markdown 选择 MusicGen 模型：T4 (16GB) 推荐 `stereo-medium` 或 `stereo-small`；L4 (24GB) / A100 可选 `stereo-large`。
+MODEL_ID = "facebook/musicgen-stereo-medium"  #@param ["facebook/musicgen-stereo-small", "facebook/musicgen-stereo-medium", "facebook/musicgen-stereo-large", "facebook/musicgen-small", "facebook/musicgen-medium", "facebook/musicgen-large"]
+#@markdown 可选：启用开源视觉描述模型 BLIP（约 1 GB），让「概念图氛围解析」更精准识别画面内容。
+ENABLE_BLIP = False  #@param {type:"boolean"}
+#@markdown 可选：将模型缓存到「我的云端硬盘/OSTForge_models」，下次重开 Colab 无需重新从 HF 下载。
+USE_DRIVE_CACHE = False  #@param {type:"boolean"}
+
+import os, time
+from pathlib import Path
+
+if USE_DRIVE_CACHE:
+    from google.colab import drive
+    drive.mount('/content/drive')
+    hf_cache = Path('/content/drive/MyDrive/OSTForge_models/hf_cache')
+    hf_cache.mkdir(parents=True, exist_ok=True)
+    os.environ['HF_HOME'] = str(hf_cache)
+    print('💾 使用 Google Drive 模型缓存：', hf_cache)
+
+from transformers import AutoProcessor, MusicgenForConditionalGeneration
+
+t0 = time.time()
+print(f'⬇️ 正在拉取/验证模型：{MODEL_ID} ...')
+AutoProcessor.from_pretrained(MODEL_ID)
+MusicgenForConditionalGeneration.from_pretrained(MODEL_ID)
+
+if ENABLE_BLIP:
+    from transformers import BlipProcessor, BlipForConditionalGeneration
+    print('⬇️ 正在拉取/验证 BLIP 概念图解析模型：Salesforce/blip-image-captioning-base ...')
+    BlipProcessor.from_pretrained('Salesforce/blip-image-captioning-base')
+    BlipForConditionalGeneration.from_pretrained('Salesforce/blip-image-captioning-base')
+
+print(f'✅ 模型准备完成，耗时 {time.time() - t0:.1f} 秒')
+"""
+
+    cell_3 = """#@title ③ 启动 OSTForge（MusicGen 后端）并打开网页工作台
+#@markdown 运行后点击下方出现的链接即可打开工作台（显示 localhost 也直接点）。
+#@markdown ⚠️ 浏览器需登录**与当前 Colab 相同的 Google 账号**；账号不同请改用下一格 ③-b。
+#@markdown **自动备份生成音频到 Google Drive**：WAV 与元数据会保存到「我的云端硬盘/OSTForge/tracks」。
+SAVE_TO_DRIVE = True  #@param {type:"boolean"}
+
+import os, sys, time, subprocess, urllib.request, json
+from pathlib import Path
+
+APP = Path('/content/forge-music')
+PORT = 8190
+
+def wait_http(url, name, log_path, tries=180):
+    for _ in range(tries):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                print(f'✅ {name} 已启动 | 模型: {data.get("model")} | GPU: {data.get("gpu")}')
+                return
+        except Exception:
+            time.sleep(2)
+    print(Path(log_path).read_text(encoding='utf-8', errors='ignore')[-3000:])
+    raise RuntimeError(name + ' 启动失败，请查看上方日志')
+
+if 'ostforge_proc' in globals() and ostforge_proc.poll() is None:
+    ostforge_proc.terminate()
+    ostforge_proc.wait()
+
+DATA = Path('/content/ostforge_data')
+if SAVE_TO_DRIVE:
+    try:
+        from google.colab import drive
+        drive.mount('/content/drive')
+        DATA = Path('/content/drive/MyDrive/OSTForge')
+    except Exception as e:
+        print('⚠️ 未挂载 Google Drive（', e, '），将改存临时目录：', DATA)
+DATA.mkdir(parents=True, exist_ok=True)
+
+env = dict(os.environ)
+env['OSTFORGE_PORT'] = str(PORT)
+env['OSTFORGE_MODEL'] = globals().get('MODEL_ID', 'facebook/musicgen-stereo-medium')
+env['OSTFORGE_DATA'] = str(DATA)
+env['OSTFORGE_ENABLE_BLIP'] = '1' if globals().get('ENABLE_BLIP', False) else '0'
+env['OSTFORGE_PRELOAD'] = '1'
+
+log_file = open('/content/ostforge.log', 'w')
+ostforge_proc = subprocess.Popen(
+    [sys.executable, 'colab_server.py'],
+    cwd=str(APP),
+    env=env,
+    stdout=log_file,
+    stderr=subprocess.STDOUT,
+)
+
+print('⏳ 正在加载 MusicGen 到 GPU（首次加载约需 15–40 秒）...')
+wait_http(f'http://127.0.0.1:{PORT}/api/health', 'OSTForge MusicGen', '/content/ostforge.log', tries=180)
+print('📁 作品备份目录：', DATA / 'tracks')
+
+from google.colab import output
+output.serve_kernel_port_as_window(PORT, anchor_text='🎵 打开 OSTForge 游戏配乐工作台')
+"""
+
+    cell_3b = """#@title ③-b（备援）使用 Cloudflare 临时公网网址打开 OSTForge
+# ⚠️ 该网址无密码保护，任何拿到链接的人都可使用你的 Colab GPU，请勿公开分享。
+import subprocess, re, time
+from pathlib import Path
+
+if not Path('/content/cloudflared').exists():
+    subprocess.run([
+        'wget', '-q', '-O', '/content/cloudflared',
+        'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64'
+    ], check=True)
+    subprocess.run(['chmod', '+x', '/content/cloudflared'], check=True)
+
+if 'cf_tun' in globals() and cf_tun.poll() is None:
+    cf_tun.terminate()
+    cf_tun.wait()
+
+# 通道输出写入文件而非 PIPE，避免缓冲区塞满导致隧道卡死
+open('/content/cloudflared.log', 'w').close()
+cf_tun = subprocess.Popen(
+    ['/content/cloudflared', 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:8190'],
+    stdout=open('/content/cloudflared.log', 'a'),
+    stderr=subprocess.STDOUT,
+)
+
+url = None
+for _ in range(60):
+    time.sleep(1)
+    m = re.search(r'https://[a-z0-9-]+\\.trycloudflare\\.com', open('/content/cloudflared.log').read())
+    if m:
+        url = m.group(0)
+        break
+print('👉 OSTForge 访问地址：', url or '（未获取到网址，请检查 /content/cloudflared.log）')
+"""
+
+    cell_diag = """#@title 🔍 出问题时跑这格：查看 GPU、内存与 OSTForge 日志
+import subprocess
+from pathlib import Path
+
+print(subprocess.run(['nvidia-smi'], capture_output=True, text=True).stdout)
+print(subprocess.run(['free', '-g'], capture_output=True, text=True).stdout)
+log_path = Path('/content/ostforge.log')
+if log_path.exists():
+    print('---- OSTForge Server Log (last 3000 chars) ----')
+    print(log_path.read_text(encoding='utf-8', errors='ignore')[-3000:])
+else:
+    print('尚未找到 /content/ostforge.log')
+"""
+
+    return {
+        "cells": [
+            md_cell(intro_md),
+            code_cell(cell_1),
+            code_cell(cell_2),
+            code_cell(cell_3),
+            code_cell(cell_3b),
+            code_cell(cell_diag),
+        ],
+        "metadata": {
+            "accelerator": "GPU",
+            "colab": {
+                "provenance": [],
+                "gpuType": "T4",
+            },
+            "kernelspec": {
+                "name": "python3",
+                "display_name": "Python 3",
+            },
+        },
+        "nbformat": 4,
+        "nbformat_minor": 0,
+    }
+
+
+def main() -> None:
+    nb = build_ostforge_colab()
+    out_path = ROOT / "OSTForge_Colab.ipynb"
+    out_path.write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"Wrote {out_path}")
+
+
+if __name__ == "__main__":
+    main()

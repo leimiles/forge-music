@@ -1,0 +1,63 @@
+# OSTForge × Facebook MusicGen on Google Colab
+
+面向游戏开发者与音频设计师的深色录音棚级 AI 游戏配乐工作台，基于开源 **Facebook MusicGen** 模型部署在 **Google Colab**（无需自己的显卡，无需任何付费 API Key）。
+
+| 笔记本 | 用途 | 一键开启 |
+|---|---|---|
+| **OSTForge_Colab** 🎵 | 完整网页版游戏配乐工作台：场景模板、15–120s 立体声配乐生成、概念图氛围解析、同主题变奏、Web Audio 实时混音/循环裁切与 A/B 同步对比 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/leimiles/forge-music/blob/main/OSTForge_Colab.ipynb) |
+
+> 建议始终从上方按钮打开：更新本仓库后按钮会自动指向最新版笔记本。
+
+---
+
+## 需要准备
+
+- **Google Colab 运行时**：选择 **T4 GPU**（免费可用）或 **L4 / A100 GPU**。
+- （可选）**Hugging Face 唯读令牌**：在 Colab 左侧栏「🔑 密钥」新增 `HF_TOKEN` 并开启「笔记本访问权限」，避免下载模型时被匿名限速。
+
+## 支持的 MusicGen 开源模型
+
+| 模型 ID | 参数量 | 声道 | 约占空间 | 推荐 GPU |
+|---|---|---|---|---|
+| `facebook/musicgen-stereo-small` | 300M | 立体声 32kHz | ~1.2 GB | T4 / 任意 GPU（最快） |
+| `facebook/musicgen-stereo-medium`（默认） | 1.5B | 立体声 32kHz | ~3.3 GB | T4 / L4（均衡推荐） |
+| `facebook/musicgen-stereo-large` | 3.3B | 立体声 32kHz | ~6.6 GB | L4 / A100（最佳音质） |
+| `facebook/musicgen-small` / `medium` / `large` | 300M–3.3B | 单声道 32kHz | 1.2–6.6 GB | T4 / L4 / A100 |
+
+---
+
+## Colab 操作步骤
+
+1. 点击上方 **Open in Colab** 按钮打开 `OSTForge_Colab.ipynb`。
+2. 菜单栏进入「代码执行程序 → 更改运行时类型」，硬件加速器选择 **T4 GPU**（或 L4/A100）。
+3. 由上往下依序运行：
+   - **① 检查环境＋安装**：检查 GPU 与磁盘，拉取仓库代码，安装 Python/MusicGen 依赖并构建前端。
+   - **② 下载模型**：在表单下拉框选择 MusicGen 模型（默认 `facebook/musicgen-stereo-medium`）；可选勾选 `ENABLE_BLIP` 增强概念图视觉语义识别，或勾选 `USE_DRIVE_CACHE` 将模型缓存到 Google Drive。
+   - **③ 启动＋打开网页**：启动 `colab_server.py`（FastAPI + MusicGen）并通过 Colab 内置代理打开工作台；点击下方链接即可进入（即使显示为 `localhost` 也直接点）。生成音频默认自动备份至 `我的云端硬盘/OSTForge/tracks`。
+   - **③-b（备援）**：若浏览器登录的 Google 账号与 Colab 不同，可运行此格通过 Cloudflare 临时公网地址访问（注意勿公开分享链接）。
+
+---
+
+## 本地运行 / 开发
+
+如果你本机有 NVIDIA GPU（或 Apple Silicon / CPU 测试）：
+
+```bash
+# 1. 构建前端
+npm install
+npm run build
+
+# 2. 安装 Python 依赖并启动 MusicGen 后端（同时托管前端 dist/）
+pip install -r requirements-colab.txt
+OSTFORGE_MODEL=facebook/musicgen-stereo-small python3 colab_server.py
+```
+
+访问 `http://localhost:8190` 即可使用。前端开发热更新模式下可同时运行 `python3 colab_server.py` 与 `npx vite`（`vite.config.ts` 已自动将 `/api` 代理至 `127.0.0.1:8190`）。
+
+## 维护笔记本
+
+`OSTForge_Colab.ipynb` 由 `tools/build_notebooks.py` 生成，修改 Colab 流程后请运行：
+
+```bash
+python3 tools/build_notebooks.py
+```

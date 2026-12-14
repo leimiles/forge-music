@@ -1,6 +1,6 @@
 {
-  "name": "OSTForge 游戏配乐工作台",
-  "description": "面向游戏开发者与音频设计师的深色录音棚级 AI 配乐创作与后期微调工作台，支持 2-3 分钟完整主题曲生成、概念图氛围解析、Web Audio 实时混音与循环裁切、AI 主题变奏与 A/B 同步对比。",
+  "name": "OSTForge 游戏配乐工作台（MusicGen Colab 版）",
+  "description": "面向游戏开发者与音频设计师的深色录音棚级 AI 配乐创作与后期微调工作台，基于 Facebook MusicGen 开源模型部署在 Google Colab，支持立体声配乐生成、概念图氛围解析、Web Audio 实时混音与循环裁切、主题变奏与 A/B 同步对比。",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }
