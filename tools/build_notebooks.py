@@ -90,17 +90,21 @@ else:
 print('📦 安装 Python / MusicGen 依赖...')
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(APP / 'requirements-colab.txt')], check=True)
 
-# 确保 Node.js 可用并构建 React 前端
-node_bin = shutil.which('node')
-if not node_bin:
-    print('📦 未检测到 Node.js，正在安装 Node 20...')
-    subprocess.run('curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y -qq nodejs', shell=True, check=True)
+if (APP / 'dist' / 'index.html').is_file():
+    print('✅ 检测到已预构建的前端 dist/，跳过 Node.js 构建')
+else:
+    node_bin = shutil.which('node')
+    if not node_bin:
+        print('📦 未检测到 Node.js，正在安装 Node 22...')
+        subprocess.run('curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y -qq nodejs', shell=True, check=True)
+    print('🔨 构建 OSTForge 前端 (Vite)...')
+    for cmd in (['npm', 'install', '--no-audit', '--no-fund', '--legacy-peer-deps'], ['npm', 'run', 'build']):
+        r = subprocess.run(cmd, cwd=str(APP), capture_output=True, text=True)
+        if r.returncode != 0:
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            raise RuntimeError(f'命令失败: {{cmd}}')
 
-print('🔨 构建 OSTForge 前端 (Vite)...')
-subprocess.run(['npm', 'install', '--no-audit', '--no-fund'], cwd=str(APP), check=True)
-subprocess.run(['npm', 'run', 'build'], cwd=str(APP), check=True)
-
-print('✅ 环境安装与前端构建完成！PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda)
+print('✅ 环境安装完成！PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda)
 """
 
     cell_2 = """#@title ② 下载 Facebook MusicGen 开源模型
