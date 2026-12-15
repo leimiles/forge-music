@@ -33,7 +33,7 @@
 2. 菜单栏进入「代码执行程序 → 更改运行时类型」，硬件加速器选择 **T4 GPU**（或 L4/A100）。
 3. 由上往下依序运行：
    - **① 检查环境＋安装**：检查 GPU 与磁盘，拉取仓库代码，安装 Python/MusicGen 依赖并构建前端。
-   - **② 下载模型**：在表单下拉框选择 MusicGen 模型（默认 `facebook/musicgen-stereo-medium`）；可选勾选 `ENABLE_BLIP` 增强概念图视觉语义识别，或勾选 `USE_DRIVE_CACHE` 将模型缓存到 Google Drive。
+   - **② 下载模型**：在表单下拉框选择音乐模型（默认 `facebook/musicgen-stereo-medium`，或切到 `stabilityai/stable-audio-open-1.0`）以及看图模型（默认 `Qwen/Qwen2.5-VL-3B-Instruct`，解析完自动释放显存；也可切到轻量 `BLIP` 或 `none`）。可选勾选 `USE_DRIVE_CACHE` 将模型缓存到 Google Drive。
    - **③ 启动＋打开网页**：启动 `colab_server.py`（FastAPI + MusicGen）并通过 Colab 内置代理打开工作台；点击下方链接即可进入（即使显示为 `localhost` 也直接点）。生成音频默认自动备份至 `我的云端硬盘/OSTForge/tracks`。
    - **③-b（备援）**：若浏览器登录的 Google 账号与 Colab 不同，可运行此格通过 Cloudflare 临时公网地址访问（注意勿公开分享链接）。
 

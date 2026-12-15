@@ -325,9 +325,12 @@ export default function App() {
         vocalMode: analysis.vocalMode || prev.vocalMode,
         customPrompt: analysis.customPrompt || prev.customPrompt,
       }));
+      const analyzerLabel = analysis.analyzer
+        ? analysis.analyzer.replace(/^(Qwen|Salesforce)\//, '')
+        : 'AI';
       showNotice(
         'success',
-        '已完成概念图氛围解析，已为你自动匹配题材、调性、BPM 与配器建议。'
+        `已完成概念图氛围解析（引擎：${analyzerLabel}），已为你自动匹配题材、调性、BPM 与配器建议。`
       );
     } catch (err) {
       showNotice(

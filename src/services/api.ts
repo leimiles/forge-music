@@ -21,6 +21,7 @@ export interface AnalyzedConceptParams {
   instruments: string[];
   vocalMode: VocalMode;
   customPrompt: string;
+  analyzer?: string;
 }
 
 export interface GeneratedAudioResult {
@@ -93,7 +94,10 @@ export async function analyzeConceptImage(
   if (!res.ok) {
     throw new Error(data.error || data.detail || '概念图氛围解析失败');
   }
-  return data.analysis as AnalyzedConceptParams;
+  return {
+    ...(data.analysis as AnalyzedConceptParams),
+    analyzer: data.analyzer,
+  };
 }
 
 export async function generateFullTrack(

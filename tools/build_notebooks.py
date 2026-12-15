@@ -110,8 +110,11 @@ print('✅ 环境安装完成！PyTorch:', torch.__version__, '| CUDA:', torch.v
 MODEL_ID = "facebook/musicgen-stereo-medium"  #@param ["facebook/musicgen-stereo-medium", "stabilityai/stable-audio-open-1.0", "facebook/musicgen-stereo-small", "facebook/musicgen-stereo-large", "facebook/musicgen-small", "facebook/musicgen-medium", "facebook/musicgen-large"]
 #@markdown 仅 Stable Audio Open 生效：扩散推理步数（100 步质量/速度均衡，50 步更快，150 步更精细）。
 STABLE_AUDIO_STEPS = 100  #@param {type:"slider", min:30, max:200, step:10}
-#@markdown 可选：启用开源视觉描述模型 BLIP（约 1 GB），让「概念图氛围解析」更精准识别画面内容。
-ENABLE_BLIP = False  #@param {type:"boolean"}
+#@markdown 选择视觉看图模型（用于「AI 解析画面并自动填参」，解析完自动释放显存，不占你本机磁盘）：
+#@markdown - `Qwen/Qwen2.5-VL-3B-Instruct`（推荐，约 6 GB）：真正的多模态大模型，精准理解场景、氛围与乐器编配。
+#@markdown - `Salesforce/blip-image-captioning-base`（轻量，约 1 GB）：基础英文看图描述。
+#@markdown - `none`：不下载视觉模型，仅用本地色彩算法极速分析。
+VISION_MODEL = "Qwen/Qwen2.5-VL-3B-Instruct"  #@param ["Qwen/Qwen2.5-VL-3B-Instruct", "Salesforce/blip-image-captioning-base", "none"]
 #@markdown 可选：将模型缓存到「我的云端硬盘/OSTForge_models」，下次重开 Colab 无需重新从 HF 下载。
 USE_DRIVE_CACHE = False  #@param {type:"boolean"}
 
@@ -127,7 +130,7 @@ if USE_DRIVE_CACHE:
     print('💾 使用 Google Drive 模型缓存：', hf_cache)
 
 t0 = time.time()
-print(f'⬇️ 正在拉取/验证模型：{MODEL_ID} ...')
+print(f'⬇️ 正在拉取/验证音乐模型：{MODEL_ID} ...')
 
 if 'stable-audio' in MODEL_ID.lower():
     if not os.environ.get('HF_TOKEN'):
@@ -144,11 +147,19 @@ else:
     AutoProcessor.from_pretrained(MODEL_ID)
     MusicgenForConditionalGeneration.from_pretrained(MODEL_ID)
 
-if ENABLE_BLIP:
+if VISION_MODEL == 'Qwen/Qwen2.5-VL-3B-Instruct':
+    import torch
+    from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
+    print(f'⬇️ 正在拉取/验证多模态看图模型：{VISION_MODEL} ...')
+    AutoProcessor.from_pretrained(VISION_MODEL)
+    Qwen2_5_VLForConditionalGeneration.from_pretrained(VISION_MODEL, torch_dtype=torch.float16)
+elif VISION_MODEL == 'Salesforce/blip-image-captioning-base':
     from transformers import BlipProcessor, BlipForConditionalGeneration
-    print('⬇️ 正在拉取/验证 BLIP 概念图解析模型：Salesforce/blip-image-captioning-base ...')
-    BlipProcessor.from_pretrained('Salesforce/blip-image-captioning-base')
-    BlipForConditionalGeneration.from_pretrained('Salesforce/blip-image-captioning-base')
+    print(f'⬇️ 正在拉取/验证 BLIP 看图模型：{VISION_MODEL} ...')
+    BlipProcessor.from_pretrained(VISION_MODEL)
+    BlipForConditionalGeneration.from_pretrained(VISION_MODEL)
+else:
+    print('ℹ️ 未选择视觉模型，概念图解析将使用本地色彩算法。')
 
 print(f'✅ 模型准备完成，耗时 {time.time() - t0:.1f} 秒')
 """
@@ -196,7 +207,8 @@ env['OSTFORGE_PORT'] = str(PORT)
 env['OSTFORGE_MODEL'] = globals().get('MODEL_ID', 'facebook/musicgen-stereo-medium')
 env['OSTFORGE_SA_STEPS'] = str(globals().get('STABLE_AUDIO_STEPS', 100))
 env['OSTFORGE_DATA'] = str(DATA)
-env['OSTFORGE_ENABLE_BLIP'] = '1' if globals().get('ENABLE_BLIP', False) else '0'
+vision_choice = globals().get('VISION_MODEL', 'none')
+env['OSTFORGE_VISION_MODEL'] = '' if vision_choice == 'none' else str(vision_choice)
 env['OSTFORGE_PRELOAD'] = '1'
 
 log_file = open('/content/ostforge.log', 'w')

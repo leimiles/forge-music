@@ -37,13 +37,19 @@ NATIVE_MAX_SECONDS = 47 if ENGINE == "stable-audio" else 30
 STABLE_AUDIO_STEPS = int(os.environ.get("OSTFORGE_SA_STEPS", "100"))
 DATA_DIR_ENV = os.environ.get("OSTFORGE_DATA", "").strip()
 DATA_DIR = Path(DATA_DIR_ENV) if DATA_DIR_ENV else None
-ENABLE_BLIP = os.environ.get("OSTFORGE_ENABLE_BLIP", "0").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-}
-BLIP_MODEL_ID = os.environ.get(
-    "OSTFORGE_BLIP_MODEL", "Salesforce/blip-image-captioning-base"
+VISION_MODEL = os.environ.get("OSTFORGE_VISION_MODEL", "").strip()
+ENABLE_BLIP = (
+    os.environ.get("OSTFORGE_ENABLE_BLIP", "0").strip().lower() in {"1", "true", "yes"}
+    or "blip" in VISION_MODEL.lower()
+)
+USE_QWEN_VL = "qwen" in VISION_MODEL.lower()
+BLIP_MODEL_ID = (
+    VISION_MODEL
+    if "blip" in VISION_MODEL.lower()
+    else os.environ.get("OSTFORGE_BLIP_MODEL", "Salesforce/blip-image-captioning-base")
+)
+QWEN_VL_MODEL_ID = (
+    VISION_MODEL if USE_QWEN_VL else "Qwen/Qwen2.5-VL-3B-Instruct"
 )
 
 # ---------------------------------------------------------------------------
@@ -617,6 +623,184 @@ app.add_middleware(
 )
 
 
+def _offload_audio_model_to_cpu() -> bool:
+    """Temporarily move the active audio model to CPU so Qwen2.5-VL has full T4 VRAM."""
+    if not torch.cuda.is_available():
+        return False
+    total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+    if total_gb >= 22.0:
+        return False
+    moved = False
+    if _musicgen_model is not None:
+        _musicgen_model.to("cpu")
+        moved = True
+    if _stable_audio_pipe is not None:
+        _stable_audio_pipe.to("cpu")
+        moved = True
+    if moved:
+        torch.cuda.empty_cache()
+        gc.collect()
+    return moved
+
+
+def _restore_audio_model_to_gpu(was_moved: bool) -> None:
+    if not was_moved or not torch.cuda.is_available():
+        return
+    if _musicgen_model is not None:
+        _musicgen_model.to(_musicgen_device)
+    if _stable_audio_pipe is not None:
+        _stable_audio_pipe.to(_musicgen_device)
+
+
+def _extract_json_object(text: str) -> Optional[dict[str, Any]]:
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    match = re.search(r"\{[\s\S]*\}", cleaned)
+    if match:
+        try:
+            obj = json.loads(match.group(0))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return None
+
+
+def _analyze_image_with_qwen_vl(image: Image.Image) -> dict[str, Any]:
+    """Run Qwen2.5-VL-3B-Instruct on demand, then immediately free VRAM."""
+    from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
+
+    rgb = image.convert("RGB")
+    # Limit resolution so visual token count stays compact & fast on T4
+    rgb.thumbnail((512, 512), Image.Resampling.LANCZOS)
+
+    prompt_text = "\n".join(
+        [
+            "你是一位资深 3A 游戏音乐总监。请仔细观察这张游戏概念图/场景截图，输出最匹配该画面的游戏配乐作曲参数。",
+            "请严格只输出一个 JSON 对象，不要输出任何额外说明或 Markdown 标记。",
+            "字段要求：",
+            '- "title": 有电影感的中文原声标题（4-10字）',
+            '- "genre": 必须从以下 7 项中选 1 项：暗黑奇幻 RPG、赛博科幻、东方仙侠、像素冒险、史诗管弦、末日废土、治愈独立',
+            '- "scene": 简短中文场景定位（10-20字）',
+            '- "mood": 必须从以下 7 项中选 1 项：史诗壮阔、压迫紧张、神秘空灵、悲壮史诗、热血激昂、静谧治愈、赛博冷冽',
+            '- "energy": 整数（15-98）',
+            '- "bpm": 整数（64-176）',
+            '- "musicalKey": 英文调性，如 D Minor、C Minor、F# Minor、A Minor、G Major、E Phrygian',
+            '- "instruments": 字符串数组，从以下乐器中选 3-5 项：交响弦乐、史诗铜管、战鼓打击乐、独奏钢琴、模拟合成器、低音脉冲贝斯、古筝琵琶、竹笛箫声、空灵女声吟唱、史诗大合唱、8-bit 芯片音色、原声吉他',
+            '- "vocalMode": 只能是 instrumental、choir 或 theme_vocal 之一',
+            '- "customPrompt": 1-2 句精炼英文（English）音乐生成提示词，描述该画面的配器层次、环境声景与情绪推进，适合直接喂给 Stable Audio / MusicGen',
+        ]
+    )
+
+    with _gen_lock:
+        moved_audio = _offload_audio_model_to_cpu()
+        processor = None
+        model = None
+        try:
+            t0 = time.time()
+            print(f"[OSTForge] Loading {QWEN_VL_MODEL_ID} for concept image analysis...")
+            processor = AutoProcessor.from_pretrained(
+                QWEN_VL_MODEL_ID,
+                min_pixels=256 * 28 * 28,
+                max_pixels=512 * 28 * 28,
+            )
+            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                QWEN_VL_MODEL_ID,
+                torch_dtype=_musicgen_dtype,
+            ).to(_musicgen_device)
+            model.eval()
+
+            messages = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "image": rgb},
+                        {"type": "text", "text": prompt_text},
+                    ],
+                }
+            ]
+            chat_text = processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            inputs = processor(
+                text=[chat_text],
+                images=[rgb],
+                padding=True,
+                return_tensors="pt",
+            ).to(_musicgen_device)
+
+            with torch.inference_mode():
+                generated_ids = model.generate(
+                    **inputs,
+                    max_new_tokens=320,
+                    do_sample=False,
+                )
+
+            trimmed = generated_ids[0][inputs.input_ids.shape[1] :]
+            raw_text = processor.decode(trimmed, skip_special_tokens=True).strip()
+            print(f"[OSTForge] Qwen2.5-VL analysis done in {time.time() - t0:.1f}s")
+        finally:
+            del model
+            del processor
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            gc.collect()
+            _restore_audio_model_to_gpu(moved_audio)
+
+    parsed = _extract_json_object(raw_text)
+    if not parsed:
+        raise ValueError(f"Qwen2.5-VL 未返回有效 JSON：{raw_text[:200]}")
+
+    fallback = _analyze_image_locally(image)
+
+    def _pick_valid(val: Any, allowed: set[str], default: str) -> str:
+        return val if isinstance(val, str) and val in allowed else default
+
+    valid_instruments = set(INSTRUMENT_MAP.keys())
+    raw_insts = parsed.get("instruments")
+    clean_insts = (
+        [i for i in raw_insts if isinstance(i, str) and i in valid_instruments]
+        if isinstance(raw_insts, list)
+        else []
+    )
+    if not clean_insts:
+        clean_insts = fallback["instruments"]
+
+    try:
+        energy = max(15, min(98, int(parsed.get("energy", fallback["energy"]))))
+    except Exception:
+        energy = fallback["energy"]
+
+    try:
+        bpm = max(64, min(176, int(parsed.get("bpm", fallback["bpm"]))))
+    except Exception:
+        bpm = fallback["bpm"]
+
+    return {
+        "title": str(parsed.get("title") or fallback["title"]).strip()[:20],
+        "genre": _pick_valid(parsed.get("genre"), set(GENRE_MAP.keys()), fallback["genre"]),
+        "scene": str(parsed.get("scene") or fallback["scene"]).strip()[:60],
+        "mood": _pick_valid(parsed.get("mood"), set(MOOD_MAP.keys()), fallback["mood"]),
+        "energy": energy,
+        "bpm": bpm,
+        "musicalKey": str(parsed.get("musicalKey") or fallback["musicalKey"]).strip(),
+        "instruments": clean_insts,
+        "vocalMode": _pick_valid(
+            parsed.get("vocalMode"),
+            {"instrumental", "choir", "theme_vocal"},
+            fallback["vocalMode"],
+        ),
+        "customPrompt": str(parsed.get("customPrompt") or fallback["customPrompt"]).strip(),
+    }
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     gpu_info = _get_gpu_info()
@@ -631,6 +815,7 @@ def health() -> dict[str, Any]:
         "model": MODEL_ID,
         "nativeMaxSeconds": NATIVE_MAX_SECONDS,
         "modelLoaded": loaded,
+        "visionModel": VISION_MODEL or ("Salesforce/blip-image-captioning-base" if ENABLE_BLIP else "local-heuristic"),
         "blipEnabled": ENABLE_BLIP,
         "dataDir": str(DATA_DIR) if DATA_DIR else None,
         **gpu_info,
@@ -645,8 +830,16 @@ def analyze_image(payload: AnalyzeImagePayload) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"无法解析上传的概念图：{exc}") from exc
 
+    if USE_QWEN_VL:
+        try:
+            analysis = _analyze_image_with_qwen_vl(img)
+            return {"analysis": analysis, "analyzer": QWEN_VL_MODEL_ID}
+        except Exception as exc:
+            print(f"[OSTForge] Qwen2.5-VL analysis failed, falling back to local heuristic: {exc}")
+
     analysis = _analyze_image_locally(img)
-    return {"analysis": analysis}
+    analyzer_name = BLIP_MODEL_ID if ENABLE_BLIP else "local-heuristic"
+    return {"analysis": analysis, "analyzer": analyzer_name}
 
 
 @app.post("/api/music/generate")
