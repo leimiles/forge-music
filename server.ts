@@ -92,6 +92,7 @@ function formatGeminiError(error: unknown): {status: number; message: string} {
 
 interface CompositionPayload {
   title?: string;
+  durationSeconds?: number;
   genre: string;
   scene: string;
   mood: string;
@@ -136,7 +137,7 @@ function buildGameOstPrompt(params: CompositionPayload): string {
     : '';
 
   return [
-    `Compose a full-length 2 to 3 minute AAA video game original soundtrack (OST) piece.`,
+    `Compose a ${params.durationSeconds ?? 30} second AAA video game original soundtrack (OST) piece.`,
     `Game Genre & World: ${params.genre}. Scene context: ${params.scene}.`,
     `Emotional Tone: ${params.mood}. Energy profile: ${energyLabel} (${params.energy}/100).`,
     `Musical Specifications: Tempo around ${params.bpm} BPM, Key of ${params.musicalKey}.`,
@@ -245,7 +246,7 @@ async function createServer() {
             },
             {
               text: [
-                '你是一位资深 3A 游戏音乐总监。请分析这张游戏场景概念图/截图的视觉氛围、环境张力与世界观，输出一套最匹配该画面的 2-3 分钟完整游戏配乐作曲参数。',
+                '你是一位资深 3A 游戏音乐总监。请分析这张游戏场景概念图/截图的视觉氛围、环境张力与世界观，输出一套最匹配该画面的游戏配乐作曲参数。',
                 'genre 请从以下值中选最匹配的一项：暗黑奇幻 RPG、赛博科幻、东方仙侠、像素冒险、史诗管弦、末日废土、治愈独立。',
                 'mood 请从以下值中选最匹配的一项：史诗壮阔、压迫紧张、神秘空灵、悲壮史诗、热血激昂、静谧治愈、赛博冷冽。',
                 'musicalKey 请返回标准英文调性如 D Minor、C Minor、E Phrygian、G Major、A Minor、F# Minor。',
@@ -361,7 +362,7 @@ async function createServer() {
         model: 'gemini-4-hydrogen',
         contents: [
           'You are a lead AAA game composer adapting an existing game theme into a new adaptive state variation.',
-          'Create ONE concise, vivid, studio-ready English music generation prompt (80-130 words) for a full 2-3 minute soundtrack variation.',
+          `Create ONE concise, vivid, studio-ready English music generation prompt (80-130 words) for a ${originalParams.durationSeconds ?? 30} second soundtrack variation.`,
           'Preserve the harmonic identity, key signature, and world flavor of the original theme while transforming rhythm, intensity, and arrangement according to the variation goal.',
           `Original Theme Spec: Genre=${originalParams.genre}, Scene=${originalParams.scene}, Mood=${originalParams.mood}, Key=${originalParams.musicalKey}, Original BPM=${originalParams.bpm}, Instruments=${(originalParams.instruments || []).join(', ')}, VocalMode=${originalParams.vocalMode}.`,
           originalPrompt ? `Original Prompt: ${originalPrompt}` : '',

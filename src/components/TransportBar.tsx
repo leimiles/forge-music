@@ -1,3 +1,4 @@
+import {useRef} from 'react';
 import {
   Download,
   Pause,
@@ -11,6 +12,7 @@ import {formatTimecode} from '../services/audioEngine';
 import {ABSlot, TrackRecord, WorkspaceTab} from '../types/studio';
 
 interface TransportBarProps {
+  exporting: boolean;
   activeTab: WorkspaceTab;
   activeTrack: TrackRecord | null;
   abActiveSlot: ABSlot;
@@ -45,10 +47,11 @@ export function TransportBar({
   onToggleLoop,
   onChangeVolume,
   onSwitchABSlot,
-  onQuickExportWav,
+  exporting, onQuickExportWav,
 }: TransportBarProps) {
   const isCompareMode = activeTab === 'compare';
-  const hasPlayable = isCompareMode ? Boolean(abTrackTitle) : Boolean(activeTrack);
+  const hasPlayable = duration > 0;
+  const previousVolume = useRef(0.85);
 
   return (
     <footer className="h-16 shrink-0 bg-[#0E1116] border-t border-[#262E3B] px-5 flex items-center justify-between gap-4">
@@ -69,8 +72,8 @@ export function TransportBar({
               {activeTrack.title}
             </div>
             <div className="text-[11px] text-[#8B95A5] font-mono tabular-nums truncate">
-              {activeTrack.params.genre} · {activeTrack.params.musicalKey} ·{' '}
-              {activeTrack.params.bpm} BPM
+              {activeTrack.sourceType === 'imported' ? '本地音频' :
+                `${activeTrack.params.genre} · ${activeTrack.params.musicalKey} · ${activeTrack.params.bpm} BPM`}
             </div>
           </>
         ) : (
@@ -115,7 +118,7 @@ export function TransportBar({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => onSwitchABSlot('A')}
+              disabled={!hasPlayable} onClick={() => onSwitchABSlot('A')}
               className={`w-7 h-8 rounded text-xs font-mono font-bold transition-colors cursor-pointer ${
                 abActiveSlot === 'A'
                   ? 'bg-[#E5A024] text-[#0B0D10]'
@@ -126,7 +129,7 @@ export function TransportBar({
             </button>
             <button
               type="button"
-              onClick={() => onSwitchABSlot('B')}
+              disabled={!hasPlayable} onClick={() => onSwitchABSlot('B')}
               className={`w-7 h-8 rounded text-xs font-mono font-bold transition-colors cursor-pointer ${
                 abActiveSlot === 'B'
                   ? 'bg-[#2EC4B6] text-[#0B0D10]'
@@ -140,7 +143,7 @@ export function TransportBar({
           <button
             type="button"
             disabled={!hasPlayable}
-            onClick={onToggleLoop}
+            aria-pressed={loopEnabled} onClick={onToggleLoop}
             aria-label="开关循环播放"
             className={`w-8 h-8 rounded border flex items-center justify-center transition-colors disabled:opacity-40 cursor-pointer ${
               loopEnabled
@@ -206,7 +209,10 @@ export function TransportBar({
         <div className="hidden lg:flex items-center gap-2 w-28">
           <button
             type="button"
-            onClick={() => onChangeVolume(masterVolume > 0 ? 0 : 0.85)}
+            onClick={() => {
+              if (masterVolume > 0) previousVolume.current = masterVolume;
+              onChangeVolume(masterVolume > 0 ? 0 : previousVolume.current);
+            }}
             aria-label={masterVolume === 0 ? '取消静音' : '静音'}
             className="text-[#8B95A5] hover:text-[#E6EAF0] cursor-pointer"
           >
@@ -232,11 +238,11 @@ export function TransportBar({
         {activeTrack && !isCompareMode && (
           <button
             type="button"
-            onClick={onQuickExportWav}
+            disabled={exporting} onClick={onQuickExportWav}
             className="px-3 py-1.5 text-xs font-medium rounded border border-[#262E3B] bg-[#13171D] text-[#E6EAF0] hover:border-[#2EC4B6] hover:text-[#2EC4B6] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            导出 WAV
+            {exporting ? '导出中…' : loopEnabled ? '导出选区' : '导出 WAV'}
           </button>
         )}
       </div>

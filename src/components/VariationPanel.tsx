@@ -5,12 +5,14 @@ import {TrackRecord, VariationPreset} from '../types/studio';
 
 function describeRemixStrength(strength: number): string {
   const keepPct = Math.round((1 - strength) * 100);
-  if (strength <= 0.4) return `原曲保留 ${keepPct}% · 轻度微调`;
-  if (strength <= 0.65) return `原曲保留 ${keepPct}% · 同骨重编（推荐）`;
-  return `原曲保留 ${keepPct}% · 创意重构`;
+  if (strength <= 0.4) return `参考权重 ${keepPct}% · 轻度微调`;
+  if (strength <= 0.65) return `参考权重 ${keepPct}% · 同骨重编（推荐）`;
+  return `参考权重 ${keepPct}% · 创意重构`;
 }
 
 interface VariationPanelProps {
+  disabled: boolean;
+  online: boolean;
   track: TrackRecord;
   relatedTracks: TrackRecord[];
   isGeneratingVariation: boolean;
@@ -29,7 +31,7 @@ interface VariationPanelProps {
 
 export function VariationPanel({
   track,
-  relatedTracks,
+  relatedTracks, disabled, online,
   isGeneratingVariation,
   supportsAudioToAudio = false,
   onGenerateVariation,
@@ -71,7 +73,7 @@ export function VariationPanel({
       useAudioRef: supportsAudioToAudio && useAudioRef,
       audioStrength,
     });
-    setCustomDirective('');
+
   };
 
   return (
@@ -80,7 +82,7 @@ export function VariationPanel({
         <div className="flex items-center gap-2 text-xs">
           <GitBranch className="w-3.5 h-3.5 text-[#E5A024]" />
           <h3 className="font-semibold text-[#E6EAF0]">
-            AI 主题变奏与以曲生曲（Audio-to-Audio）
+            AI 主题变奏
           </h3>
         </div>
         <span className="text-[11px] text-[#8B95A5]">
@@ -114,12 +116,12 @@ export function VariationPanel({
 
             {supportsAudioToAudio && useAudioRef && hasLoopSlice && (
               <span className="text-[10px] px-2 py-0.5 rounded bg-[#2EC4B6]/15 border border-[#2EC4B6]/40 text-[#2EC4B6] font-mono tabular-nums">
-                将截取 Loop 选区 ({loopSpan}s) 作为底稿
+                选区 {loopSpan} 秒 · 最多取前 47 秒，生成至少 8 秒
               </span>
             )}
             {!supportsAudioToAudio && (
               <span className="text-[10px] text-[#8B95A5]">
-                需 Stable Audio Open 引擎支持波形重绘（当前按文字参数变奏）
+                {online ? '当前按文字参数变奏，不读取原音频。波形重绘需 Stable Audio Open。' : '本地模式下无法生成变奏，连接服务后可用。'}
               </span>
             )}
           </div>
@@ -137,7 +139,7 @@ export function VariationPanel({
                 min={0.2}
                 max={0.85}
                 step={0.05}
-                value={audioStrength}
+                aria-label="变奏重编强度" value={audioStrength}
                 onChange={(e) => setAudioStrength(Number(e.target.value))}
                 className="w-full studio-slider"
               />
@@ -156,7 +158,7 @@ export function VariationPanel({
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => setSelectedPreset(preset)}
+                aria-pressed={active} onClick={() => setSelectedPreset(preset)}
                 className={`text-left p-3 rounded-md border transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#1A2029] border-[#E5A024]'
@@ -182,6 +184,7 @@ export function VariationPanel({
         {/* Custom directive + submit row */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
           <input
+            aria-label="变奏补充指令"
             type="text"
             value={customDirective}
             onChange={(e) => setCustomDirective(e.target.value)}
@@ -190,11 +193,11 @@ export function VariationPanel({
           />
           <button
             type="button"
-            disabled={isGeneratingVariation}
+            disabled={disabled}
             onClick={handleSubmit}
             className="px-4 py-2 text-xs font-semibold rounded-md bg-[#E5A024] text-[#0B0D10] hover:bg-[#F4B942] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {isGeneratingVariation ? (
+            {!online ? '连接服务后可变奏' : isGeneratingVariation ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 正在生成主题变奏...

@@ -212,6 +212,7 @@ class CompositionPayload(BaseModel):
 
 
 class AnalyzeImagePayload(BaseModel):
+    templateGenre: Optional[str] = None
     imageBase64: str
     imageMimeType: str = "image/jpeg"
 
@@ -245,15 +246,33 @@ def _energy_descriptor(energy: int) -> str:
     return "calm, restrained, spacious, delicate, ambient"
 
 
-def _clean_english_hint(text: Optional[str]) -> str:
-    if not text:
-        return ""
-    stripped = text.strip()
-    if not stripped:
-        return ""
-    # MusicGen understands English best; keep ASCII/English cues cleanly
-    # while still passing through short user notes if present.
-    return stripped
+STAGE_HINTS = {
+    "氛围铺垫 Intro": "atmospheric intro",
+    "主题动机展开": "theme development",
+    "全编史诗高潮": "full epic climax",
+    "余韵渐弱尾声": "fading outro",
+    "压迫低音前奏": "ominous bass intro",
+    "一阶段高速交锋": "fast combat",
+    "短暂悬停喘息": "brief pause",
+    "二阶段合唱爆发": "explosive choir finale",
+    "独奏乐器引入": "solo intro",
+    "弦乐铺底升华": "rising strings",
+    "全景恢弘主旋律": "grand main theme",
+    "回归宁静循环尾": "quiet looping outro",
+    "极简脉冲入场": "minimal pulse",
+    "层叠节奏加压": "layered rhythms",
+    "危机警报推高": "alarm crescendo",
+    "抽离隐匿收束": "subtle withdrawal",
+}
+
+
+def _scene_hints(params: CompositionPayload) -> list[str]:
+    stages = [STAGE_HINTS.get(stage, stage) for stage in params.structure]
+    return [
+        f"scene: {params.scene.strip()}" if params.scene.strip() else "",
+        (params.customPrompt or "").strip(),
+        "arrangement: " + " then ".join(stages) if stages else "",
+    ]
 
 
 def build_musicgen_prompt(params: CompositionPayload, stage_hint: Optional[str] = None) -> str:
@@ -274,10 +293,7 @@ def build_musicgen_prompt(params: CompositionPayload, stage_hint: Optional[str] 
     if stage_hint:
         parts.insert(1, f"musical section: {stage_hint}")
 
-    custom = _clean_english_hint(params.customPrompt)
-    if custom and re.search(r"[A-Za-z]{3,}", custom):
-        parts.append(custom)
-
+    parts.extend(_scene_hints(params))
     return ", ".join(p for p in parts if p)
 
 
@@ -296,6 +312,7 @@ def build_variation_prompt(payload: VariationPayload) -> str:
         f"featuring {instruments_en}",
         energy_en,
         payload.variationDirection.strip(),
+        *_scene_hints(orig),
         vocal_en,
         "high quality studio mastering, wide stereo mix",
     ]
@@ -421,33 +438,34 @@ def _generate_stable_audio_segment(
 
     if reference_audio_b64:
         sig_params = inspect.signature(pipe.__call__).parameters
-        if "initial_audio_waveforms" in sig_params:
-            ref_tensor = _decode_reference_wav(
-                reference_audio_b64, sample_rate, clamped_seconds
-            ).to(device=_musicgen_device, dtype=pipe.vae.dtype)
-            call_kwargs["initial_audio_waveforms"] = ref_tensor
-            if "initial_audio_sampling_rate" in sig_params:
-                call_kwargs["initial_audio_sampling_rate"] = sample_rate
+        if "initial_audio_waveforms" not in sig_params:
+            raise ValueError("当前推理版本不支持参考音频，请更新 diffusers 或移除参考曲。")
+        ref_tensor = _decode_reference_wav(
+            reference_audio_b64, sample_rate, clamped_seconds
+        ).to(device=_musicgen_device, dtype=pipe.vae.dtype)
+        call_kwargs["initial_audio_waveforms"] = ref_tensor
+        if "initial_audio_sampling_rate" in sig_params:
+            call_kwargs["initial_audio_sampling_rate"] = sample_rate
 
-            # Control remix strength by slicing the descending sigma schedule
-            strength = max(0.15, min(0.95, float(audio_strength)))
-            if "sigmas" in sig_params and hasattr(pipe.scheduler, "set_timesteps"):
-                try:
-                    pipe.scheduler.set_timesteps(STABLE_AUDIO_STEPS, device=_musicgen_device)
-                    full_sigmas = pipe.scheduler.sigmas.detach().float().cpu().tolist()
-                    n_steps = len(full_sigmas) - 1
-                    if n_steps >= 10:
-                        keep_steps = max(8, min(n_steps, int(round(n_steps * strength))))
-                        start_idx = n_steps - keep_steps
-                        sliced = full_sigmas[start_idx:-1]
-                        if len(sliced) >= 4:
-                            call_kwargs["sigmas"] = sliced
-                            call_kwargs["num_inference_steps"] = len(sliced)
-                except Exception as exc:
-                    print(f"[OSTForge] Warning: could not slice sigmas for strength={strength}: {exc}")
-            print(
-                f"[OSTForge] Running Stable Audio Audio-to-Audio (strength={strength:.2f}, steps={call_kwargs['num_inference_steps']})"
-            )
+        # Control remix strength by slicing the descending sigma schedule
+        strength = max(0.15, min(0.95, float(audio_strength)))
+        if "sigmas" in sig_params and hasattr(pipe.scheduler, "set_timesteps"):
+            try:
+                pipe.scheduler.set_timesteps(STABLE_AUDIO_STEPS, device=_musicgen_device)
+                full_sigmas = pipe.scheduler.sigmas.detach().float().cpu().tolist()
+                n_steps = len(full_sigmas) - 1
+                if n_steps >= 10:
+                    keep_steps = max(8, min(n_steps, int(round(n_steps * strength))))
+                    start_idx = n_steps - keep_steps
+                    sliced = full_sigmas[start_idx:-1]
+                    if len(sliced) >= 4:
+                        call_kwargs["sigmas"] = sliced
+                        call_kwargs["num_inference_steps"] = len(sliced)
+            except Exception as exc:
+                print(f"[OSTForge] Warning: could not slice sigmas for strength={strength}: {exc}")
+        print(
+            f"[OSTForge] Running Stable Audio Audio-to-Audio (strength={strength:.2f}, steps={call_kwargs['num_inference_steps']})"
+        )
 
     with torch.inference_mode():
         out = pipe(**call_kwargs)
@@ -571,7 +589,9 @@ def synthesize_track(
             segments: List[np.ndarray] = []
             sr = 44100 if ENGINE == "stable-audio" else 32000
             for idx in range(num_chunks):
-                stage_text = default_stages[min(idx, len(default_stages) - 1)]
+                stages = structure or default_stages
+                stage = stages[round(idx * (len(stages) - 1) / (num_chunks - 1))]
+                stage_text = STAGE_HINTS.get(stage, stage)
                 seg_prompt = f"{base_prompt}, {stage_text}"
                 seg_audio, sr = run_segment(seg_prompt, per_chunk, use_ref=(idx == 0))
                 segments.append(seg_audio)
@@ -592,7 +612,7 @@ def synthesize_track(
 # ---------------------------------------------------------------------------
 # Concept Image Local Atmosphere Analyzer (PIL + Optional BLIP)
 # ---------------------------------------------------------------------------
-def _analyze_image_locally(image: Image.Image) -> dict[str, Any]:
+def _analyze_image_locally(image: Image.Image, template_genre: Optional[str] = None) -> dict[str, Any]:
     rgb = image.convert("RGB").resize((256, 256))
     hsv = rgb.convert("HSV")
     arr = np.asarray(rgb, dtype=np.float32) / 255.0
@@ -624,10 +644,17 @@ def _analyze_image_locally(image: Image.Image) -> dict[str, Any]:
 
     cap_lower = caption.lower()
 
+    # Built-in scenes have known genres. Use the image statistics for dynamics
+    # without letting a dark palette override the selected scene.
+    def matches(genre: str, inferred: bool) -> bool:
+        if template_genre in {"赛博科幻", "东方仙侠", "暗黑奇幻 RPG", "治愈独立", "史诗管弦"}:
+            return template_genre == genre
+        return inferred
+
     # Semantic + color heuristic mapping to OSTForge presets
-    if any(k in cap_lower for k in ("cyber", "neon", "city", "robot", "futuristic", "sci-fi")) or (
+    if matches("赛博科幻", any(k in cap_lower for k in ("cyber", "neon", "city", "robot", "futuristic", "sci-fi")) or (
         brightness < 0.45 and b_mean > r_mean + 0.06 and saturation > 0.35
-    ):
+    )):
         genre = "赛博科幻"
         mood = "赛博冷冽"
         musical_key = "F# Minor"
@@ -638,9 +665,9 @@ def _analyze_image_locally(image: Image.Image) -> dict[str, Any]:
         title = "霓虹深渊序曲"
         scene = "赛博都市霓虹雨夜潜行与探索"
         custom_prompt = "Cold nocturnal synth pads, pulsing sub-bass, sleek cyberpunk atmosphere with cinematic tension."
-    elif any(k in cap_lower for k in ("mountain", "temple", "mist", "cloud", "chinese", "bamboo", "pagoda")) or (
+    elif matches("东方仙侠", any(k in cap_lower for k in ("mountain", "temple", "mist", "cloud", "chinese", "bamboo", "pagoda")) or (
         0.42 <= brightness <= 0.72 and saturation < 0.32 and g_mean >= r_mean - 0.03
-    ):
+    )):
         genre = "东方仙侠"
         mood = "神秘空灵"
         musical_key = "A Minor"
@@ -651,9 +678,9 @@ def _analyze_image_locally(image: Image.Image) -> dict[str, Any]:
         title = "云海问剑录"
         scene = "云雾缭绕的仙山古道与秘境探索"
         custom_prompt = "Ethereal guzheng and bamboo flute melodies over lush strings, misty eastern fantasy atmosphere."
-    elif any(k in cap_lower for k in ("forest", "meadow", "village", "sunny", "flower", "garden", "cute")) or (
+    elif matches("治愈独立", any(k in cap_lower for k in ("forest", "meadow", "village", "sunny", "flower", "garden", "cute")) or (
         brightness > 0.58 and warmth >= -0.02
-    ):
+    )):
         genre = "治愈独立"
         mood = "静谧治愈"
         musical_key = "G Major"
@@ -664,7 +691,7 @@ def _analyze_image_locally(image: Image.Image) -> dict[str, Any]:
         title = "微风与晨光小镇"
         scene = "温暖明亮的自然村落与悠闲探索"
         custom_prompt = "Warm acoustic guitar and gentle solo piano with airy strings, peaceful and nostalgic indie atmosphere."
-    elif brightness < 0.36:
+    elif matches("暗黑奇幻 RPG", brightness < 0.36):
         genre = "暗黑奇幻 RPG"
         mood = "压迫紧张" if contrast > 0.22 else "悲壮史诗"
         musical_key = "D Minor"
@@ -932,7 +959,7 @@ def analyze_image(payload: AnalyzeImagePayload) -> dict[str, Any]:
         except Exception as exc:
             print(f"[OSTForge] Qwen2.5-VL analysis failed, falling back to local heuristic: {exc}")
 
-    analysis = _analyze_image_locally(img)
+    analysis = _analyze_image_locally(img, payload.templateGenre)
     analyzer_name = BLIP_MODEL_ID if ENABLE_BLIP else "local-heuristic"
     return {"analysis": analysis, "analyzer": analyzer_name}
 

@@ -168,6 +168,11 @@ export class StudioAudioEngine {
     const ctx = this.ensureContext();
     const arrayBuffer = await blob.arrayBuffer();
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    // Keep the current track and a pair of comparison buffers.
+    if (this.bufferCache.size >= 3) {
+      const oldest = this.bufferCache.keys().next().value;
+      if (oldest !== undefined) this.bufferCache.delete(oldest);
+    }
     this.bufferCache.set(trackId, decoded);
     return decoded;
   }
@@ -188,18 +193,12 @@ export class StudioAudioEngine {
   }
 
   public loadStudioTrack(buffer: AudioBuffer, mix: MixSettings): void {
-    const wasSame = this.mode === 'studio' && this.activeBuffer === buffer;
     this.stopSourcesOnly();
     this.mode = 'studio';
     this.activeBuffer = buffer;
     this.activeMix = {...mix};
     this.duration = buffer.duration;
-    if (!wasSame) {
-      this.currentTime =
-        mix.loopEnabled && mix.loopStart > 0 ? mix.loopStart : 0;
-    } else {
-      this.currentTime = Math.min(this.currentTime, buffer.duration);
-    }
+    this.currentTime = mix.loopEnabled ? mix.loopStart : 0;
     this.isPlaying = false;
   }
 
@@ -232,40 +231,25 @@ export class StudioAudioEngine {
 
   public updateMix(nextMix: MixSettings): void {
     const prevMix = this.activeMix;
+    // Read the playhead using the previous clock before changing rate or bounds.
+    const position = this.getCurrentTime();
     this.activeMix = {...nextMix};
-
-    if (this.mode !== 'studio' || !this.ctx || !this.isPlaying) return;
+    if (this.mode !== 'studio') return;
+    const outsideLoop = nextMix.loopEnabled &&
+      (position < nextMix.loopStart || position >= nextMix.loopEnd);
+    if (outsideLoop) this.currentTime = nextMix.loopStart;
+    if (!this.ctx || !this.isPlaying) return;
 
     const now = this.ctx.currentTime;
-    const rateChanged = Math.abs(prevMix.playbackRate - nextMix.playbackRate) > 0.001;
-    const loopChanged =
-      prevMix.loopEnabled !== nextMix.loopEnabled ||
-      Math.abs(prevMix.loopStart - nextMix.loopStart) > 0.02 ||
-      Math.abs(prevMix.loopEnd - nextMix.loopEnd) > 0.02;
     const reverbPresetChanged = prevMix.reverbPreset !== nextMix.reverbPreset;
-
-    if (rateChanged) {
-      // Snapshot accurate position before updating playbackRate
-      const pos = this.getCurrentTime();
-      this.startOffset = pos;
-      this.startedAtCtxTime = now;
-      if (this.studioSource) {
-        this.studioSource.playbackRate.setTargetAtTime(
-          nextMix.playbackRate,
-          now,
-          0.02
-        );
-      }
-    }
-
-    if (loopChanged && this.studioSource && this.activeBuffer) {
-      const effectiveEnd =
-        nextMix.loopEnd > nextMix.loopStart + 0.5
-          ? Math.min(nextMix.loopEnd, this.activeBuffer.duration)
-          : this.activeBuffer.duration;
-      this.studioSource.loop = nextMix.loopEnabled;
-      this.studioSource.loopStart = Math.max(0, nextMix.loopStart);
-      this.studioSource.loopEnd = effectiveEnd;
+    // Rebuild scheduled fades and source timing when their inputs change.
+    if (prevMix.playbackRate !== nextMix.playbackRate ||
+        prevMix.bypassFx !== nextMix.bypassFx ||
+        prevMix.fadeIn !== nextMix.fadeIn || prevMix.fadeOut !== nextMix.fadeOut ||
+        prevMix.loopEnabled !== nextMix.loopEnabled ||
+        prevMix.loopStart !== nextMix.loopStart || prevMix.loopEnd !== nextMix.loopEnd) {
+      this.play(outsideLoop ? nextMix.loopStart : position);
+      return;
     }
 
     if (this.eqLowNode) {
@@ -345,7 +329,7 @@ export class StudioAudioEngine {
 
     const source = ctx.createBufferSource();
     source.buffer = buf;
-    source.playbackRate.value = mix.playbackRate;
+    source.playbackRate.value = mix.bypassFx ? 1 : mix.playbackRate;
     source.loop = mix.loopEnabled;
     source.loopStart = Math.max(0, mix.loopStart);
     source.loopEnd = effectiveLoopEnd;
@@ -386,21 +370,23 @@ export class StudioAudioEngine {
     const now = ctx.currentTime;
 
     // Apply live fade-in / fade-out envelope when not bypassed
-    if (!mix.bypassFx && mix.fadeIn > 0 && offset < mix.fadeIn) {
-      const remainingFadeIn = (mix.fadeIn - offset) / mix.playbackRate;
-      const startGain = Math.max(0.001, offset / mix.fadeIn);
+    const fadeIn = Math.min(mix.fadeIn, buf.duration * 0.45);
+    const fadeOut = Math.min(mix.fadeOut, buf.duration * 0.45);
+    if (!mix.bypassFx && !mix.loopEnabled && fadeIn > 0 && offset < fadeIn) {
+      const remainingFadeIn = (fadeIn - offset) / mix.playbackRate;
+      const startGain = Math.max(0.001, offset / fadeIn);
       fadeGain.gain.setValueAtTime(startGain, now);
       fadeGain.gain.linearRampToValueAtTime(1, now + remainingFadeIn);
     } else {
       fadeGain.gain.setValueAtTime(1, now);
     }
 
-    if (!mix.bypassFx && !mix.loopEnabled && mix.fadeOut > 0) {
-      const fadeOutStartTrack = Math.max(offset, buf.duration - mix.fadeOut);
+    if (!mix.bypassFx && !mix.loopEnabled && fadeOut > 0) {
+      const fadeOutStartTrack = Math.max(offset, buf.duration - fadeOut);
       const delayUntilFade = (fadeOutStartTrack - offset) / mix.playbackRate;
       const fadeDur = (buf.duration - fadeOutStartTrack) / mix.playbackRate;
       if (fadeDur > 0.02) {
-        fadeGain.gain.setValueAtTime(1, now + delayUntilFade);
+        fadeGain.gain.setValueAtTime(Math.min(1, (buf.duration - offset) / fadeOut), now + delayUntilFade);
         fadeGain.gain.linearRampToValueAtTime(0.001, now + delayUntilFade + fadeDur);
       }
     }
@@ -518,9 +504,13 @@ export class StudioAudioEngine {
 
   public seek(seconds: number): void {
     const clamped = Math.max(0, Math.min(seconds, Math.max(0, this.duration - 0.01)));
-    this.currentTime = clamped;
+    if (this.mode === 'studio' && this.activeMix.loopEnabled &&
+        (clamped < this.activeMix.loopStart || clamped >= this.activeMix.loopEnd)) {
+      seconds = this.activeMix.loopStart;
+    } else seconds = clamped;
+    this.currentTime = seconds;
     if (this.isPlaying) {
-      this.play(clamped);
+      this.play(seconds);
     }
   }
 
@@ -534,7 +524,7 @@ export class StudioAudioEngine {
 
   public getCurrentTime(): number {
     if (!this.isPlaying || !this.ctx) return this.currentTime;
-    const rate = this.mode === 'studio' ? this.activeMix.playbackRate : 1;
+    const rate = this.mode === 'studio' && !this.activeMix.bypassFx ? this.activeMix.playbackRate : 1;
     const elapsed = (this.ctx.currentTime - this.startedAtCtxTime) * rate;
     let pos = this.startOffset + elapsed;
 
@@ -544,7 +534,7 @@ export class StudioAudioEngine {
         this.activeMix.loopEnd > start + 0.5
           ? Math.min(this.activeMix.loopEnd, this.activeBuffer.duration)
           : this.activeBuffer.duration;
-      const span = Math.max(0.5, end - start);
+      const span = end - start;
       if (pos >= start) {
         pos = start + ((pos - start) % span);
       }
@@ -589,6 +579,9 @@ export class StudioAudioEngine {
     safeStop(this.studioSource);
     safeStop(this.sourceA);
     safeStop(this.sourceB);
+    this.fadeGainNode?.disconnect();
+    this.gainA?.disconnect();
+    this.gainB?.disconnect();
     this.studioSource = null;
     this.sourceA = null;
     this.sourceB = null;
@@ -609,9 +602,9 @@ export async function renderProcessedWav(
       ? Math.min(mix.loopEnd, sourceBuffer.duration)
       : sourceBuffer.duration;
 
-  const sourceSpan = Math.max(0.5, trimEnd - trimStart);
+  const sourceSpan = trimEnd - trimStart;
   const playbackRate = mix.bypassFx ? 1.0 : mix.playbackRate;
-  const reverbTail = !mix.bypassFx && mix.reverbPreset !== 'off' && !mix.loopEnabled ? 1.2 : 0;
+  const reverbTail = !mix.bypassFx && mix.reverbPreset !== 'off' && mix.reverbWet > 0 && !mix.loopEnabled ? 1.2 : 0;
   const outputSeconds = sourceSpan / playbackRate + reverbTail;
   const frameCount = Math.ceil(outputSeconds * sampleRate);
 
@@ -665,14 +658,14 @@ export async function renderProcessedWav(
     const fadeInDur = Math.min(mix.fadeIn / playbackRate, effectiveDur * 0.45);
     const fadeOutDur = Math.min(mix.fadeOut / playbackRate, effectiveDur * 0.45);
 
-    if (fadeInDur > 0.01) {
+    if (!mix.loopEnabled && fadeInDur > 0.01) {
       fadeGain.gain.setValueAtTime(0.0001, 0);
       fadeGain.gain.linearRampToValueAtTime(1, fadeInDur);
     } else {
       fadeGain.gain.setValueAtTime(1, 0);
     }
 
-    if (fadeOutDur > 0.01) {
+    if (!mix.loopEnabled && fadeOutDur > 0.01) {
       const fadeOutStart = Math.max(fadeInDur, effectiveDur - fadeOutDur);
       fadeGain.gain.setValueAtTime(1, fadeOutStart);
       fadeGain.gain.linearRampToValueAtTime(0.0001, effectiveDur);
@@ -688,7 +681,7 @@ export async function renderProcessedWav(
   return encodeAudioBufferToWav(rendered);
 }
 
-function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
+export function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
   const numChannels = Math.min(2, buffer.numberOfChannels);
   const sampleRate = buffer.sampleRate;
   const bitDepth = 16;

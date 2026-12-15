@@ -2,7 +2,7 @@ import {useMemo, useState} from 'react';
 import {
   Download,
   FolderOpen,
-  Play,
+  ArrowUpRight,
   Search,
   Sparkles,
   Star,
@@ -51,9 +51,9 @@ export function LibraryView({
       if (!q) return true;
       return (
         t.title.toLowerCase().includes(q) ||
-        t.params.genre.toLowerCase().includes(q) ||
+        (t.sourceType !== 'imported' && (t.params.genre.toLowerCase().includes(q) ||
         t.params.scene.toLowerCase().includes(q) ||
-        t.params.mood.toLowerCase().includes(q)
+        t.params.mood.toLowerCase().includes(q)))
       );
     });
   }, [tracks, query, filter]);
@@ -73,16 +73,16 @@ export function LibraryView({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6">
+    <div className="library flex-1 overflow-y-auto p-6">
       <div className="max-w-6xl mx-auto space-y-5">
         {/* Header & Search/Filter Toolbar */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-lg font-semibold text-[#F8FAFC]">
-              本地作品库（IndexedDB 持久保存）
+              本地作品库
             </h1>
             <p className="text-xs text-[#8B95A5] mt-1">
-              保存所有完整母带音频、版本派生记录与独立混音微调配置，刷新页面不会丢失。
+              作品与混音保存在此浏览器。清除网站数据前，请下载要保留的音频。
             </p>
           </div>
 
@@ -124,7 +124,7 @@ export function LibraryView({
           <div className="relative w-full sm:w-72">
             <Search className="w-3.5 h-3.5 text-[#6B778C] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search" aria-label="搜索作品"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索曲目名、场景、情绪..."
@@ -144,7 +144,7 @@ export function LibraryView({
                 作品库暂无配乐资产
               </h2>
               <p className="text-xs text-[#8B95A5] max-w-md mx-auto leading-relaxed">
-                在创作台使用 AI 生成 2–3 分钟完整游戏配乐，或导入已有音频文件进行实时混音微调与循环裁切。
+                在创作台使用 AI 生成配乐，或导入已有音频文件进行实时混音微调与循环裁切。
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -160,7 +160,8 @@ export function LibraryView({
           </div>
         ) : filteredTracks.length === 0 ? (
           <div className="bg-[#13171D] border border-[#262E3B] rounded-lg p-8 text-center text-xs text-[#8B95A5]">
-            没有符合当前筛选条件的曲目。
+            没有符合条件的曲目。
+            <button className="text-studio-teal underline" onClick={() => {setQuery(''); setFilter('all');}}>清除筛选</button>
           </div>
         ) : (
           /* High-Density Studio Table */
@@ -205,7 +206,7 @@ export function LibraryView({
                               aria-label={`在工作台打开 ${track.title}`}
                               className="w-7 h-7 rounded bg-[#0B0D10] border border-[#262E3B] hover:border-[#E5A024] text-[#E5A024] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                             >
-                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <ArrowUpRight className="w-3.5 h-3.5 fill-current" />
                             </button>
                             <div className="min-w-0">
                               <button
@@ -216,8 +217,8 @@ export function LibraryView({
                                 {track.title}
                               </button>
                               <div className="text-[11px] text-[#8B95A5] font-mono tabular-nums truncate max-w-[340px]">
-                                {track.params.genre} · {track.params.musicalKey}{' '}
-                                · {track.params.bpm} BPM · {track.params.mood}
+                                {track.sourceType === 'imported' ? track.mimeType :
+                                  `${track.params.genre} · ${track.params.musicalKey} · ${track.params.bpm} BPM · ${track.params.mood}`}
                               </div>
                             </div>
                           </div>
@@ -256,7 +257,7 @@ export function LibraryView({
                             <button
                               type="button"
                               onClick={() => onToggleFavorite(track.id)}
-                              aria-label="收藏曲目"
+                              aria-pressed={track.favorite} aria-label="收藏曲目"
                               className={`p-1.5 rounded border border-[#262E3B] bg-[#0B0D10] transition-colors cursor-pointer ${
                                 track.favorite
                                   ? 'text-[#E5A024] border-[#E5A024]/50'

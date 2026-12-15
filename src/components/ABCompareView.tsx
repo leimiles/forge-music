@@ -55,7 +55,7 @@ function StaticWaveformStrip({
   return (
     <div
       onClick={handleClick}
-      className={`relative h-24 px-3 py-2 rounded-md border bg-[#0B0D10] flex items-center gap-[2px] cursor-pointer overflow-hidden transition-colors ${
+      className={`relative h-24 px-3 py-2 rounded-md border bg-[#0B0D10] flex items-center gap-px sm:gap-[2px] cursor-pointer overflow-hidden transition-colors ${
         isActive ? 'border-[#3A4659]' : 'border-[#262E3B] opacity-70'
       }`}
     >
@@ -109,7 +109,7 @@ export function ABCompareView({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tracks.length < 2 || e.ctrlKey || e.metaKey || e.altKey || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'a' || e.key === 'A') {
         onSwitchActiveSlot('A');
       } else if (e.key === 'b' || e.key === 'B') {
@@ -118,7 +118,7 @@ export function ABCompareView({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onSwitchActiveSlot]);
+  }, [onSwitchActiveSlot, tracks.length]);
 
   if (tracks.length < 2) {
     return (
@@ -132,7 +132,7 @@ export function ABCompareView({
               至少需要 2 首曲目才能开启 A/B 同步对比
             </h2>
             <p className="text-xs text-[#8B95A5] leading-relaxed">
-              你可以先在创作台生成原曲与 AI 变奏版本，或直接导入两段本地音频，在同一时间轴上按键盘 A / B 键瞬时盲测切换试听。
+              你可以先在创作台生成原曲与 AI 变奏版本，或直接导入两段本地音频，在同一时间轴上按键盘 A / B 键切换试听。
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -164,8 +164,7 @@ export function ABCompareView({
     );
   }
 
-  const safeDuration = Math.max(0.01, duration);
-  const progress = Math.min(1, currentTime / safeDuration);
+
 
   return (
     <div className="flex-1 overflow-y-auto p-6">
@@ -177,14 +176,14 @@ export function ABCompareView({
               A/B 同步时间轴对比台
             </h1>
             <p className="text-xs text-[#8B95A5] mt-1">
-              两轨同步对齐播放，点击切换或按键盘 A / B 键在相同秒数位置无爆音瞬切试听。
+              按 A / B 切换原始音轨，空格播放或暂停。对比不含混音，较短的音轨结束后静音。
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={onTogglePlay}
+              disabled={!duration} onClick={onTogglePlay}
               className="px-4 py-2 text-xs font-semibold rounded-md bg-[#E5A024] text-[#0B0D10] hover:bg-[#F4B942] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               {isPlaying ? (
@@ -203,7 +202,7 @@ export function ABCompareView({
             <div className="flex items-center p-1 rounded-md bg-[#13171D] border border-[#262E3B]">
               <button
                 type="button"
-                onClick={() => onSwitchActiveSlot('A')}
+                aria-pressed={activeSlot === 'A'} onClick={() => onSwitchActiveSlot('A')}
                 className={`px-4 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
                   activeSlot === 'A'
                     ? 'bg-[#E5A024] text-[#0B0D10]'
@@ -214,7 +213,7 @@ export function ABCompareView({
               </button>
               <button
                 type="button"
-                onClick={() => onSwitchActiveSlot('B')}
+                aria-pressed={activeSlot === 'B'} onClick={() => onSwitchActiveSlot('B')}
                 className={`px-4 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
                   activeSlot === 'B'
                     ? 'bg-[#2EC4B6] text-[#0B0D10]'
@@ -235,7 +234,7 @@ export function ABCompareView({
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
-                  onClick={() => onSwitchActiveSlot('A')}
+                  aria-pressed={activeSlot === 'A'} onClick={() => onSwitchActiveSlot('A')}
                   className={`w-7 h-7 rounded text-xs font-mono font-bold transition-colors shrink-0 cursor-pointer ${
                     activeSlot === 'A'
                       ? 'bg-[#E5A024] text-[#0B0D10]'
@@ -248,25 +247,24 @@ export function ABCompareView({
                   aria-label="选择 A 对比通道曲目"
                   value={slotAId ?? ''}
                   onChange={(e) => onSelectSlotA(e.target.value)}
-                  className="px-3 py-1.5 text-xs rounded-md bg-[#0B0D10] border border-[#262E3B] text-[#F8FAFC] focus:outline-none focus:border-[#E5A024] min-w-[220px]"
+                  className="px-3 py-1.5 text-xs rounded-md bg-[#0B0D10] border border-[#262E3B] text-[#F8FAFC] focus:outline-none focus:border-[#E5A024] min-w-0 max-w-[45vw] sm:max-w-sm"
                 >
                   {tracks.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.title} ({t.params.bpm} BPM · {formatDurationCompact(t.duration)})
+                      {t.title} ({formatDurationCompact(t.duration)})
                     </option>
                   ))}
                 </select>
                 {activeSlot === 'A' && (
                   <span className="text-xs text-[#E5A024] font-medium whitespace-nowrap">
-                    当前发声
+                    {trackA && currentTime >= trackA.duration ? '已结束' : isPlaying ? '当前发声' : '已选中'}
                   </span>
                 )}
               </div>
 
               {trackA && (
                 <div className="text-xs text-[#8B95A5] font-mono tabular-nums">
-                  {trackA.params.genre} · {trackA.params.musicalKey} ·{' '}
-                  {trackA.params.bpm} BPM
+                  {trackA.sourceType === 'imported' ? '本地音频' : `${trackA.params.genre} · ${trackA.params.musicalKey} · ${trackA.params.bpm} BPM`}
                 </div>
               )}
             </div>
@@ -274,10 +272,10 @@ export function ABCompareView({
             {trackA && (
               <StaticWaveformStrip
                 peaks={trackA.peaks}
-                progress={progress}
+                progress={Math.min(1, currentTime / trackA.duration)}
                 color="#E5A024"
                 isActive={activeSlot === 'A'}
-                onClickRatio={(ratio) => onSeek(ratio * safeDuration)}
+                onClickRatio={(ratio) => onSeek(ratio * trackA.duration)}
               />
             )}
           </div>
@@ -288,7 +286,7 @@ export function ABCompareView({
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
-                  onClick={() => onSwitchActiveSlot('B')}
+                  aria-pressed={activeSlot === 'B'} onClick={() => onSwitchActiveSlot('B')}
                   className={`w-7 h-7 rounded text-xs font-mono font-bold transition-colors shrink-0 cursor-pointer ${
                     activeSlot === 'B'
                       ? 'bg-[#2EC4B6] text-[#0B0D10]'
@@ -301,25 +299,24 @@ export function ABCompareView({
                   aria-label="选择 B 对比通道曲目"
                   value={slotBId ?? ''}
                   onChange={(e) => onSelectSlotB(e.target.value)}
-                  className="px-3 py-1.5 text-xs rounded-md bg-[#0B0D10] border border-[#262E3B] text-[#F8FAFC] focus:outline-none focus:border-[#2EC4B6] min-w-[220px]"
+                  className="px-3 py-1.5 text-xs rounded-md bg-[#0B0D10] border border-[#262E3B] text-[#F8FAFC] focus:outline-none focus:border-[#2EC4B6] min-w-0 max-w-[45vw] sm:max-w-sm"
                 >
                   {tracks.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.title} ({t.params.bpm} BPM · {formatDurationCompact(t.duration)})
+                      {t.title} ({formatDurationCompact(t.duration)})
                     </option>
                   ))}
                 </select>
                 {activeSlot === 'B' && (
                   <span className="text-xs text-[#2EC4B6] font-medium whitespace-nowrap">
-                    当前发声
+                    {trackB && currentTime >= trackB.duration ? '已结束' : isPlaying ? '当前发声' : '已选中'}
                   </span>
                 )}
               </div>
 
               {trackB && (
                 <div className="text-xs text-[#8B95A5] font-mono tabular-nums">
-                  {trackB.params.genre} · {trackB.params.musicalKey} ·{' '}
-                  {trackB.params.bpm} BPM
+                  {trackB.sourceType === 'imported' ? '本地音频' : `${trackB.params.genre} · ${trackB.params.musicalKey} · ${trackB.params.bpm} BPM`}
                 </div>
               )}
             </div>
@@ -327,10 +324,10 @@ export function ABCompareView({
             {trackB && (
               <StaticWaveformStrip
                 peaks={trackB.peaks}
-                progress={progress}
+                progress={Math.min(1, currentTime / trackB.duration)}
                 color="#2EC4B6"
                 isActive={activeSlot === 'B'}
-                onClickRatio={(ratio) => onSeek(ratio * safeDuration)}
+                onClickRatio={(ratio) => onSeek(ratio * trackB.duration)}
               />
             )}
           </div>
@@ -346,7 +343,7 @@ export function ABCompareView({
         {trackA && trackB && (
           <div className="bg-[#13171D] border border-[#262E3B] rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 border-b border-[#262E3B] text-xs font-semibold text-[#D1D8E3]">
-              编曲与规格对照表
+              编曲与规格对照表{[trackA, trackB].some(t => t.sourceType === 'imported') && ' · 导入曲目显示导入时的作曲设置，未分析原音频'}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">

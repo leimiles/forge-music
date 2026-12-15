@@ -20,6 +20,8 @@ import {
 import {BackendHealth, CompositionParams, ScenePreset} from '../types/studio';
 
 interface ComposerSidebarProps {
+  busy: boolean;
+  online: boolean;
   params: CompositionParams;
   onChangeParams: (next: CompositionParams) => void;
   conceptImageFile: File | null;
@@ -40,7 +42,7 @@ interface ComposerSidebarProps {
 
 export function ComposerSidebar({
   params,
-  onChangeParams,
+  onChangeParams, busy, online,
   conceptImagePreview,
   onSelectConceptFile,
   onAnalyzeConceptImage,
@@ -58,7 +60,7 @@ export function ComposerSidebar({
   const isStableAudio = backendHealth?.engine === 'stable-audio';
   const supportsA2A = backendHealth?.supportsAudioToAudio ?? isStableAudio;
   const nativeMaxSec = backendHealth?.nativeMaxSeconds ?? (isStableAudio ? 47 : 30);
-  const engineLabel = isStableAudio ? 'Stable Audio' : 'MusicGen';
+  const engineLabel = isStableAudio ? 'Stable Audio' : backendHealth?.engine ? 'MusicGen' : 'AI';
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const refAudioInputRef = useRef<HTMLInputElement>(null);
@@ -115,10 +117,10 @@ export function ComposerSidebar({
   const refKeepPct = Math.round((1 - referenceAudioStrength) * 100);
   const refStrengthLabel =
     referenceAudioStrength <= 0.4
-      ? `原曲保留 ${refKeepPct}% · 轻度微调`
+      ? `参考权重 ${refKeepPct}% · 轻度微调`
       : referenceAudioStrength <= 0.65
-        ? `原曲保留 ${refKeepPct}% · 同骨重编`
-        : `原曲保留 ${refKeepPct}% · 创意重构`;
+        ? `参考权重 ${refKeepPct}% · 同骨重编`
+        : `参考权重 ${refKeepPct}% · 创意重构`;
 
   const activeStructureId =
     STRUCTURE_PRESETS.find(
@@ -127,7 +129,7 @@ export function ComposerSidebar({
 
   return (
     <aside className="w-full md:w-[316px] xl:w-[360px] shrink-0 bg-[#13171D] border-b md:border-b-0 md:border-r border-[#262E3B] flex flex-col md:min-h-0">
-      <div className="md:flex-1 md:overflow-y-auto divide-y divide-[#262E3B]">
+      <div inert={busy} className="md:flex-1 md:overflow-y-auto divide-y divide-[#262E3B]">
         {/* Section 1: Game Scene Presets */}
         <section className="p-4 space-y-3">
           <div className="flex items-center justify-between">
@@ -160,7 +162,7 @@ export function ComposerSidebar({
                 <button
                   key={preset.id}
                   type="button"
-                  onClick={() => applyPreset(preset)}
+                  aria-pressed={selected} onClick={() => applyPreset(preset)}
                   className={`w-full text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
                     selected
                       ? 'bg-[#1A2029] border-[#E5A024] text-[#F8FAFC]'
@@ -216,7 +218,7 @@ export function ComposerSidebar({
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center text-[#8B95A5] text-xs gap-1.5 bg-gradient-to-br from-[#13171D] to-[#0B0D10]">
                     <ImageIcon className="w-5 h-5" />
-                    <span>场景参考图已加载</span>
+                    <span>图片无法加载，请换一张图片</span>
                   </div>
                 )}
                 <button
@@ -233,7 +235,7 @@ export function ComposerSidebar({
               </div>
               <button
                 type="button"
-                disabled={isAnalyzingImage}
+                disabled={!online || busy || imgError}
                 onClick={onAnalyzeConceptImage}
                 className="w-full py-2 px-3 rounded-md text-xs font-medium bg-[#1A2029] border border-[#262E3B] hover:border-[#E5A024] text-[#E6EAF0] transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
               >
@@ -245,15 +247,16 @@ export function ComposerSidebar({
                 ) : (
                   <>
                     <Wand2 className="w-3.5 h-3.5 text-[#E5A024]" />
-                    AI 解析画面并自动填参
+                    解析画面并更新作曲参数
                   </>
                 )}
               </button>
+              <p className="text-xs text-slate-400">先解析图片，再检查生成的参数。作曲时使用这些参数。</p>
             </div>
           ) : (
             <div className="space-y-2">
               <p className="text-[11px] text-[#8B95A5] leading-relaxed">
-                上传关卡概念图或点击下方示例原画，AI 将结合画面氛围生成匹配配乐。
+                上传概念图后点击解析，或选择示例图载入对应模板。
               </p>
               <div className="grid grid-cols-3 gap-2">
                 {sampleConceptPresets.map((preset) => (
@@ -286,6 +289,7 @@ export function ComposerSidebar({
             </h2>
             <button
               type="button"
+              disabled={!supportsA2A}
               onClick={() => refAudioInputRef.current?.click()}
               className="text-xs text-[#2EC4B6] hover:text-[#43D9CB] transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
@@ -336,7 +340,7 @@ export function ComposerSidebar({
                   min={0.2}
                   max={0.85}
                   step={0.05}
-                  value={referenceAudioStrength}
+                  aria-label="参考曲重编强度" value={referenceAudioStrength}
                   onChange={(e) =>
                     onChangeReferenceStrength(Number(e.target.value))
                   }
@@ -351,7 +355,7 @@ export function ComposerSidebar({
             </div>
           ) : (
             <p className="text-[11px] text-[#6B7688] leading-relaxed">
-              上传一段 MP3 / WAV 作为底稿，配合下方风格与配器参数微调生成相似乐曲（Stable Audio Open 支持）。
+              {supportsA2A ? '上传 MP3 / WAV 作为底稿，最多使用前 47 秒。' : '切换至 Stable Audio Open 后可使用参考音频。'}
             </p>
           )}
         </section>
@@ -485,7 +489,7 @@ export function ComposerSidebar({
                   min={60}
                   max={180}
                   step={1}
-                  value={params.bpm}
+                  aria-label="作曲速度" value={params.bpm}
                   onChange={(e) =>
                     onChangeParams({...params, bpm: Number(e.target.value)})
                   }
@@ -506,7 +510,7 @@ export function ComposerSidebar({
                 min={10}
                 max={100}
                 step={1}
-                value={params.energy}
+                aria-label="能量与张力" value={params.energy}
                 onChange={(e) =>
                   onChangeParams({...params, energy: Number(e.target.value)})
                 }
@@ -532,7 +536,7 @@ export function ComposerSidebar({
               const active = (params.durationSeconds ?? 30) === sec;
               return (
                 <button
-                  key={sec}
+                  key={sec} aria-pressed={active}
                   type="button"
                   onClick={() =>
                     onChangeParams({...params, durationSeconds: sec})
@@ -549,7 +553,7 @@ export function ComposerSidebar({
             })}
           </div>
           <p className="text-[10px] text-[#6B7688] leading-relaxed">
-            {(params.durationSeconds ?? 30) <= nativeMaxSec
+            {!online ? '本地模式可调整参数、导入和编辑音频。' : !backendHealth?.engine ? '时长为生成目标，实际长度由模型决定。' : (params.durationSeconds ?? 30) <= nativeMaxSec
               ? `${engineLabel} 单段原生直出（${nativeMaxSec}s 内最快、连贯度最高）`
               : '多段叙事自动拼接与等功率交叉淡化（耗时较长）'}
           </p>
@@ -594,7 +598,7 @@ export function ComposerSidebar({
               const active = params.instruments.includes(inst);
               return (
                 <button
-                  key={inst}
+                  key={inst} aria-pressed={active}
                   type="button"
                   onClick={() => toggleInstrument(inst)}
                   className={`px-2.5 py-1.5 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
@@ -616,7 +620,7 @@ export function ComposerSidebar({
                 const active = params.vocalMode === opt.value;
                 return (
                   <button
-                    key={opt.value}
+                    key={opt.value} aria-pressed={active}
                     type="button"
                     onClick={() =>
                       onChangeParams({...params, vocalMode: opt.value})
@@ -640,7 +644,7 @@ export function ComposerSidebar({
               htmlFor="custom-prompt-input"
               className="block text-[11px] text-[#8B95A5] mb-1"
             >
-              补充作曲与听感描述
+              补充作曲描述（建议使用英文）
             </label>
             <textarea
               id="custom-prompt-input"
@@ -660,11 +664,11 @@ export function ComposerSidebar({
       <div className="p-4 border-t border-[#262E3B] bg-[#13171D]">
         <button
           type="button"
-          disabled={isGenerating}
+          disabled={!online || busy || Boolean(referenceAudioFile && !supportsA2A)}
           onClick={onGenerate}
           className="w-full py-2.5 px-4 rounded-md bg-[#E5A024] text-[#0B0D10] hover:bg-[#F4B942] disabled:opacity-60 font-semibold text-xs transition-colors inline-flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A024]"
         >
-          {isGenerating ? (
+          {!online ? '连接生成服务后可作曲' : isGenerating ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
               正在编曲与渲染完整音轨...

@@ -62,3 +62,24 @@ OSTFORGE_MODEL=facebook/musicgen-stereo-small python3 colab_server.py
 ```bash
 python3 tools/build_notebooks.py
 ```
+
+## 工作台体验与验证
+
+只体验编辑功能时，运行 `npx vite`，打开终端显示的本机地址，点击「载入示例音轨」。浏览器会合成一段 12 秒的示例音乐并存入本地作品库。也可以直接导入文件。作品库按浏览器和站点地址隔离，换地址、清理站点数据或关闭无痕窗口前，请下载需要保留的音频。
+
+- 选中波形后，用左右方向键移动 1 秒，按住 Shift 移动 5 秒。空格播放或暂停。
+- 开启循环后，拖动青色边界或输入起止秒数并按回车。此时 WAV 只导出选区，淡入淡出停用。「试听原声」会同时绕过试听和导出效果。「下载原文件」始终保留原始音频。
+- A/B 使用两首原始音轨，按 A 或 B 切换。要比较两种混音，请先分别导出并重新导入。
+- 连接 Python 后端后，点击概念图下的解析按钮更新参数，再生成配乐。模型对中文、指定时长与编曲结构的遵循程度会有差异。「停止等待」会断开浏览器请求，服务端可能继续计算。
+
+### 自动交互回归
+
+先启动工作台。在项目根目录运行下列命令，按实际地址设置 `STUDIO_URL`。如已安装 Edge 或 Chrome，可通过 `BROWSER_PATH` 指定可执行文件，跳过浏览器安装。
+
+```bash
+npm install --no-save --package-lock=false playwright
+npx playwright install chromium
+STUDIO_URL=http://127.0.0.1:5173 node tools/studio-smoke.cjs
+```
+
+脚本使用独立浏览器上下文，实际执行 Web Audio、IndexedDB、文件导入、下载与 WAV 检查，模拟生成服务的成功、断线、错误与重试。它不验证模型质量。可设置 `SHOTS` 为截图输出目录。

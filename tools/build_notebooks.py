@@ -81,7 +81,8 @@ APP = Path('/content/forge-music')
 if not APP.exists():
     subprocess.run(['git', 'clone', '--depth', '1', '{REPO_URL}', str(APP)], check=True)
 else:
-    subprocess.run(['git', '-C', str(APP), 'pull', '--ff-only'], check=False)
+    subprocess.run(['git', '-C', str(APP), 'pull', '--ff-only'], check=True)
+print('OSTForge 版本', subprocess.check_output(['git', '-C', str(APP), 'rev-parse', '--short', 'HEAD'], text=True).strip())
 
 print('📦 安装 Python / MusicGen 依赖...')
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(APP / 'requirements-colab.txt')], check=True)

@@ -24,6 +24,7 @@ export function WaveformEditor({
 }: WaveformEditorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const [widthVersion, setWidthVersion] = useState(0);
   const [dragTarget, setDragTarget] = useState<DragTarget>(null);
 
   const effectiveLoopEnd =
@@ -36,6 +37,12 @@ export function WaveformEditor({
     Math.min(mix.loopStart, Math.max(0, effectiveLoopEnd - 2))
   );
 
+  useEffect(() => {
+    const observer = new ResizeObserver(() => setWidthVersion(v => v + 1));
+    if (containerRef.current) observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, []);
+
   // Render high-DPI waveform canvas
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -43,7 +50,7 @@ export function WaveformEditor({
     if (!canvas || !container) return;
 
     const draw = () => {
-      const rect = container.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const width = Math.max(200, Math.floor(rect.width));
       const height = 164;
@@ -92,7 +99,7 @@ export function WaveformEditor({
       }
 
       // Fade-in & fade-out visual envelope curves (when not bypassed)
-      if (!mix.bypassFx && (mix.fadeIn > 0 || mix.fadeOut > 0)) {
+      if (!mix.bypassFx && !mix.loopEnabled && (mix.fadeIn > 0 || mix.fadeOut > 0)) {
         ctx.strokeStyle = 'rgba(229, 160, 36, 0.45)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -187,10 +194,8 @@ export function WaveformEditor({
     };
 
     draw();
-    const observer = new ResizeObserver(draw);
-    observer.observe(container);
-    return () => observer.disconnect();
   }, [
+    widthVersion,
     peaks,
     duration,
     currentTime,
@@ -203,7 +208,7 @@ export function WaveformEditor({
   ]);
 
   const timeFromClientX = (clientX: number): number => {
-    const rect = containerRef.current?.getBoundingClientRect();
+    const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return 0;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     return ratio * duration;
@@ -211,7 +216,7 @@ export function WaveformEditor({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (duration <= 0) return;
-    const rect = containerRef.current?.getBoundingClientRect();
+    const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
 
     const clickX = e.clientX - rect.left;
@@ -264,33 +269,14 @@ export function WaveformEditor({
   };
 
   const toggleLoop = () => {
-    if (!mix.loopEnabled) {
-      // Enable loop with smart default window (middle 50% if no custom range yet)
-      const hasCustom =
-        mix.loopEnd > mix.loopStart + 2 &&
-        (mix.loopStart > 0.5 || mix.loopEnd < duration - 0.5);
-      const defaultStart = hasCustom
-        ? mix.loopStart
-        : Number((duration * 0.15).toFixed(2));
-      const defaultEnd = hasCustom
-        ? mix.loopEnd
-        : Number((duration * 0.85).toFixed(2));
-      onChangeMix({
-        ...mix,
-        loopEnabled: true,
-        loopStart: defaultStart,
-        loopEnd: Math.max(defaultStart + 2, defaultEnd),
-      });
-    } else {
-      onChangeMix({...mix, loopEnabled: false});
-    }
+    onChangeMix({...mix, loopEnabled: !mix.loopEnabled});
   };
 
   const resetLoopRange = () => {
     onChangeMix({
       ...mix,
       loopStart: 0,
-      loopEnd: Number(duration.toFixed(2)),
+      loopEnd: duration,
     });
   };
 
@@ -304,16 +290,17 @@ export function WaveformEditor({
         <div className="flex items-center gap-3 text-xs">
           <span className="font-semibold text-[#E6EAF0] inline-flex items-center gap-1.5">
             <Scissors className="w-3.5 h-3.5 text-[#2EC4B6]" />
-            波形与无缝循环裁切
+            波形与循环裁切
           </span>
           <span className="text-[#8B95A5] hidden sm:inline">
-            点击定位播放 · 开启循环后拖动青色标尺裁切局内 Loop
+            点击或用方向键定位 · 开启循环后拖动青色标尺
           </span>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-pressed={mix.loopEnabled}
             onClick={toggleLoop}
             className={`px-3 py-1.5 text-xs font-medium rounded border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               mix.loopEnabled
@@ -351,9 +338,18 @@ export function WaveformEditor({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         className="px-4 pb-3 bg-[#0D1015] cursor-crosshair select-none touch-none"
       >
         <canvas
+          role="slider" tabIndex={0} aria-label="播放位置（秒）"
+          aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.min(duration, currentTime)}
+          onKeyDown={e => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              onSeek(currentTime + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 5 : 1));
+            }
+          }}
           ref={canvasRef}
           className="w-full h-[164px] block rounded-sm"
         />
@@ -377,28 +373,36 @@ export function WaveformEditor({
           </span>
         </div>
 
-        <div className="flex items-center gap-4">
-          <span>
-            Loop In{' '}
-            <strong className="text-[#2EC4B6] font-medium">
-              {formatTimecode(effectiveLoopStart)}
-            </strong>
-          </span>
-          <span aria-hidden="true">/</span>
-          <span>
-            Loop Out{' '}
-            <strong className="text-[#2EC4B6] font-medium">
-              {formatTimecode(effectiveLoopEnd)}
-            </strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            选区{' '}
-            <strong className="text-[#E6EAF0] font-medium">
-              {formatTimecode(loopSpan)}
-            </strong>
-          </span>
-        </div>
+        {mix.loopEnabled && (
+          <div className="flex flex-wrap items-center gap-3">
+            {(['loopStart', 'loopEnd'] as const).map((field) => {
+              const start = field === 'loopStart';
+              const value = start ? effectiveLoopStart : effectiveLoopEnd;
+              const min = start ? 0 : Math.min(duration, effectiveLoopStart + 2);
+              const max = start ? Math.max(0, effectiveLoopEnd - 2) : duration;
+              return (
+                <label key={field} className="flex items-center gap-1">
+                  {start ? '起点' : '终点'}
+                  <input type="number" min={min} max={max} step="0.01"
+                    key={value} defaultValue={value.toFixed(2)}
+                    className="w-20 rounded border border-studio-border bg-studio-bg p-2 text-studio-teal"
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') e.currentTarget.value = value.toFixed(2);
+                      if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                    }}
+                    onBlur={e => {
+                      const raw = e.target.valueAsNumber;
+                      const next = Number.isFinite(raw)
+                        ? Math.max(min, Math.min(max, Math.round(raw * 100) / 100)) : value;
+                      e.target.value = next.toFixed(2);
+                      onChangeMix({...mix, [field]: next});
+                    }} /> 秒
+                </label>
+              );
+            })}
+            <span>选区 {loopSpan.toFixed(2)} 秒 · 最短 {Math.min(2,duration).toFixed(2)} 秒</span>
+          </div>
+        )}
       </div>
     </div>
   );

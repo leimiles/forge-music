@@ -24,6 +24,7 @@ export interface CompositionParams {
 
 export interface BackendHealth {
   ok: boolean;
+  hasApiKey?: boolean;
   engine?: string;
   model?: string;
   nativeMaxSeconds?: number;

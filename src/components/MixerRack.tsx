@@ -52,11 +52,11 @@ export function MixerRack({
         <div className="flex items-center gap-2 text-xs">
           <Sliders className="w-3.5 h-3.5 text-[#E5A024]" />
           <h3 className="font-semibold text-[#E6EAF0]">
-            实时母带微调台（Web Audio）
+            实时混音
           </h3>
           {mix.bypassFx && (
             <span className="text-[11px] text-[#E5A024] font-medium">
-              · 当前为原声直通 Bypass
+              · 正在试听原声，导出也将跳过效果
             </span>
           )}
         </div>
@@ -72,7 +72,7 @@ export function MixerRack({
             }`}
           >
             <Power className="w-3.5 h-3.5" />
-            {mix.bypassFx ? '原声直通 (Bypass)' : '效果链路生效中'}
+            {mix.bypassFx ? '恢复混音' : '试听原声'}
           </button>
 
           <button
@@ -92,7 +92,7 @@ export function MixerRack({
             className="px-3 py-1.5 text-xs font-medium rounded border border-[#262E3B] bg-[#1A2029] text-[#E6EAF0] hover:border-[#3A4659] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            下载原版 MP3
+            下载原文件
           </button>
 
           <button
@@ -109,7 +109,7 @@ export function MixerRack({
             ) : (
               <>
                 <Download className="w-3.5 h-3.5" />
-                导出微调/裁切 WAV
+                {mix.loopEnabled ? '导出选区 WAV' : '导出全曲 WAV'}
               </>
             )}
           </button>
@@ -118,6 +118,7 @@ export function MixerRack({
 
       {/* 3-Column Studio Rack */}
       <div
+        inert={mix.bypassFx}
         className={`grid grid-cols-1 xl:grid-cols-3 divide-y xl:divide-y-0 xl:divide-x divide-[#262E3B] transition-opacity ${
           mix.bypassFx ? 'opacity-50' : 'opacity-100'
         }`}
@@ -146,7 +147,7 @@ export function MixerRack({
                 min={-12}
                 max={12}
                 step={0.5}
-                value={mix.eqLow}
+                aria-label="低频" value={mix.eqLow}
                 onChange={(e) =>
                   onChangeMix({...mix, eqLow: Number(e.target.value)})
                 }
@@ -166,7 +167,7 @@ export function MixerRack({
                 min={-12}
                 max={12}
                 step={0.5}
-                value={mix.eqMid}
+                aria-label="中频" value={mix.eqMid}
                 onChange={(e) =>
                   onChangeMix({...mix, eqMid: Number(e.target.value)})
                 }
@@ -186,7 +187,7 @@ export function MixerRack({
                 min={-12}
                 max={12}
                 step={0.5}
-                value={mix.eqHigh}
+                aria-label="高频" value={mix.eqHigh}
                 onChange={(e) =>
                   onChangeMix({...mix, eqHigh: Number(e.target.value)})
                 }
@@ -244,7 +245,7 @@ export function MixerRack({
               max={0.85}
               step={0.01}
               disabled={mix.reverbPreset === 'off'}
-              value={mix.reverbWet}
+              aria-label="混响量" value={mix.reverbWet}
               onChange={(e) =>
                 onChangeMix({...mix, reverbWet: Number(e.target.value)})
               }
@@ -257,7 +258,7 @@ export function MixerRack({
         <div className="p-4 space-y-3.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#D1D8E3]">
-              淡入淡出与变速试听
+              {mix.loopEnabled ? '循环时停用淡入淡出' : '淡入淡出与变速试听'}
             </span>
             {Math.abs(mix.playbackRate - 1) > 0.005 && (
               <button
@@ -283,7 +284,7 @@ export function MixerRack({
                 min={0}
                 max={10}
                 step={0.5}
-                value={mix.fadeIn}
+                disabled={mix.loopEnabled} aria-label="淡入" value={mix.fadeIn}
                 onChange={(e) =>
                   onChangeMix({...mix, fadeIn: Number(e.target.value)})
                 }
@@ -303,7 +304,7 @@ export function MixerRack({
                 min={0}
                 max={12}
                 step={0.5}
-                value={mix.fadeOut}
+                disabled={mix.loopEnabled} aria-label="淡出" value={mix.fadeOut}
                 onChange={(e) =>
                   onChangeMix({...mix, fadeOut: Number(e.target.value)})
                 }
@@ -323,7 +324,7 @@ export function MixerRack({
                 min={0.75}
                 max={1.35}
                 step={0.01}
-                value={mix.playbackRate}
+                aria-label="播放速度" value={mix.playbackRate}
                 onChange={(e) =>
                   onChangeMix({...mix, playbackRate: Number(e.target.value)})
                 }

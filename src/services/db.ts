@@ -4,8 +4,9 @@ const DB_NAME = 'ostforge_studio_db';
 const DB_VERSION = 1;
 const STORE_TRACKS = 'tracks';
 
+let connection: Promise<IDBDatabase> | undefined;
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -14,8 +15,16 @@ function openDatabase(): Promise<IDBDatabase> {
         store.createIndex('createdAt', 'createdAt', {unique: false});
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => {
+        database.close();
+        connection = undefined;
+      };
+      database.onclose = () => { connection = undefined; };
+      resolve(database);
+    };
+    request.onerror = () => { connection = undefined; reject(request.error); };
   });
 }
 

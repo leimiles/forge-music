@@ -2,7 +2,7 @@ import {BackendHealth, CompositionParams, VocalMode} from '../types/studio';
 
 export async function fetchBackendHealth(): Promise<BackendHealth | null> {
   try {
-    const res = await fetch('/api/health');
+    const res = await fetch('/api/health', {signal: AbortSignal.timeout(6000), cache: 'no-store'});
     if (!res.ok) return null;
     return (await res.json()) as BackendHealth;
   } catch {
@@ -81,19 +81,32 @@ function dataUrlToBlob(dataUrl: string, fallbackMime = 'audio/mpeg'): Blob {
   return new Blob([bytes], {type: mimeType});
 }
 
-export async function analyzeConceptImage(
-  imageBase64: string,
-  imageMimeType: string
-): Promise<AnalyzedConceptParams> {
-  const res = await fetch('/api/music/analyze-image', {
+async function musicRequest(endpoint: string, payload: unknown, signal?: AbortSignal) {
+  const response = await fetch('/api/music/' + endpoint, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({imageBase64, imageMimeType}),
+    body: JSON.stringify(payload),
+    signal,
+  }).catch(() => {
+    throw new Error(signal?.aborted ? '已停止等待，服务器可能仍在处理任务。' : '无法连接生成服务，请检查网络或重新连接。');
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || data.detail || '概念图氛围解析失败');
+  const data = await response.json().catch(() => {
+    throw new Error(response.status === 413 ? '上传文件过大，请缩小文件后重试。' : '服务未响应，请确认后端正在运行，重新连接后再试。');
+  });
+  if (!response.ok) {
+    const message = data.error || data.detail;
+    throw new Error(typeof message === 'string' ? message : '参数无效，请检查作曲设置后重试。');
   }
+  return data;
+}
+
+export async function analyzeConceptImage(
+  imageBase64: string,
+  imageMimeType: string,
+  signal?: AbortSignal,
+  templateGenre?: string
+): Promise<AnalyzedConceptParams> {
+  const data = await musicRequest('analyze-image', {imageBase64, imageMimeType, templateGenre}, signal);
   return {
     ...(data.analysis as AnalyzedConceptParams),
     analyzer: data.analyzer,
@@ -103,32 +116,17 @@ export async function analyzeConceptImage(
 export async function generateFullTrack(
   params: CompositionParams,
   imagePayload?: {base64: string; mimeType: string},
-  referenceAudio?: {base64: string; strength: number}
+  referenceAudio?: {base64: string; strength: number},
+  signal?: AbortSignal
 ): Promise<GeneratedAudioResult> {
-  const res = await fetch('/api/music/generate', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      ...params,
-      durationSeconds: params.durationSeconds ?? 30,
-      imageBase64: imagePayload?.base64,
-      imageMimeType: imagePayload?.mimeType,
-      referenceAudioBase64: referenceAudio?.base64,
-      audioStrength: referenceAudio?.strength,
-    }),
-  });
-
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || data.detail || '配乐生成失败');
-  }
-
-  return {
-    audioBlob: dataUrlToBlob(data.audioDataUrl, data.mimeType),
-    mimeType: data.mimeType || 'audio/mpeg',
-    lyrics: data.lyrics || '',
-    resolvedPrompt: data.resolvedPrompt || '',
-  };
+  return audioResult(await musicRequest('generate', {
+    ...params,
+    durationSeconds: params.durationSeconds ?? 30,
+    imageBase64: imagePayload?.base64,
+    imageMimeType: imagePayload?.mimeType,
+    referenceAudioBase64: referenceAudio?.base64,
+    audioStrength: referenceAudio?.strength,
+  }, signal));
 }
 
 export async function generateThemeVariation(payload: {
@@ -141,18 +139,19 @@ export async function generateThemeVariation(payload: {
   durationSeconds?: number;
   referenceAudioBase64?: string;
   audioStrength?: number;
-}): Promise<GeneratedAudioResult> {
-  const res = await fetch('/api/music/variation', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
+}, signal?: AbortSignal): Promise<GeneratedAudioResult> {
+  return audioResult(await musicRequest('variation', payload, signal));
+}
 
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || data.detail || 'AI 主题变奏生成失败');
+function audioResult(data: {
+  audioDataUrl: string;
+  mimeType?: string;
+  lyrics?: string;
+  resolvedPrompt?: string;
+}): GeneratedAudioResult {
+  if (!data.audioDataUrl?.startsWith('data:audio/')) {
+    throw new Error('服务没有返回有效音频，请重新生成。');
   }
-
   return {
     audioBlob: dataUrlToBlob(data.audioDataUrl, data.mimeType),
     mimeType: data.mimeType || 'audio/mpeg',
