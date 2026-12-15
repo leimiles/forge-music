@@ -1,17 +1,27 @@
-import {useState} from 'react';
-import {GitBranch, ArrowRightLeft, Loader2, Sparkles} from 'lucide-react';
+import {useEffect, useState} from 'react';
+import {AudioLines, GitBranch, ArrowRightLeft, Loader2, Sparkles} from 'lucide-react';
 import {VARIATION_PRESETS} from '../data/presets';
 import {TrackRecord, VariationPreset} from '../types/studio';
+
+function describeRemixStrength(strength: number): string {
+  const keepPct = Math.round((1 - strength) * 100);
+  if (strength <= 0.4) return `原曲保留 ${keepPct}% · 轻度微调`;
+  if (strength <= 0.65) return `原曲保留 ${keepPct}% · 同骨重编（推荐）`;
+  return `原曲保留 ${keepPct}% · 创意重构`;
+}
 
 interface VariationPanelProps {
   track: TrackRecord;
   relatedTracks: TrackRecord[];
   isGeneratingVariation: boolean;
+  supportsAudioToAudio?: boolean;
   onGenerateVariation: (payload: {
     presetLabel: string;
     directive: string;
     targetBpm: number;
     targetEnergy: number;
+    useAudioRef: boolean;
+    audioStrength: number;
   }) => Promise<void>;
   onSelectTrack: (trackId: string) => void;
   onLoadABCompare: (trackAId: string, trackBId: string) => void;
@@ -21,6 +31,7 @@ export function VariationPanel({
   track,
   relatedTracks,
   isGeneratingVariation,
+  supportsAudioToAudio = false,
   onGenerateVariation,
   onSelectTrack,
   onLoadABCompare,
@@ -29,6 +40,18 @@ export function VariationPanel({
     VARIATION_PRESETS[0]
   );
   const [customDirective, setCustomDirective] = useState('');
+  const [useAudioRef, setUseAudioRef] = useState<boolean>(supportsAudioToAudio);
+  const [audioStrength, setAudioStrength] = useState<number>(0.55);
+
+  useEffect(() => {
+    setUseAudioRef(supportsAudioToAudio);
+  }, [supportsAudioToAudio]);
+
+  const hasLoopSlice =
+    track.mix.loopEnabled && track.mix.loopEnd > track.mix.loopStart + 0.5;
+  const loopSpan = hasLoopSlice
+    ? (track.mix.loopEnd - track.mix.loopStart).toFixed(1)
+    : null;
 
   const targetBpm = Math.max(
     60,
@@ -45,6 +68,8 @@ export function VariationPanel({
       directive: combinedDirective,
       targetBpm,
       targetEnergy: selectedPreset.energyTarget,
+      useAudioRef: supportsAudioToAudio && useAudioRef,
+      audioStrength,
     });
     setCustomDirective('');
   };
@@ -55,15 +80,70 @@ export function VariationPanel({
         <div className="flex items-center gap-2 text-xs">
           <GitBranch className="w-3.5 h-3.5 text-[#E5A024]" />
           <h3 className="font-semibold text-[#E6EAF0]">
-            AI 主题变奏再生（同主题状态衍生）
+            AI 主题变奏与以曲生曲（Audio-to-Audio）
           </h3>
         </div>
         <span className="text-[11px] text-[#8B95A5]">
-          保留「{track.title}」的调性 {track.params.musicalKey} 与世界观基因
+          基于「{track.title}」· {track.params.musicalKey}
         </span>
       </div>
 
       <div className="p-4 space-y-4">
+        {/* Audio-to-Audio Waveform Conditioning Bar */}
+        <div className="p-3 rounded-md bg-[#0B0D10] border border-[#262E3B] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              className={`inline-flex items-center gap-2 text-xs ${
+                supportsAudioToAudio
+                  ? 'text-[#E6EAF0] cursor-pointer'
+                  : 'text-[#6B7688] cursor-not-allowed'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={supportsAudioToAudio && useAudioRef}
+                disabled={!supportsAudioToAudio}
+                onChange={(e) => setUseAudioRef(e.target.checked)}
+                className="accent-[#E5A024] rounded"
+              />
+              <AudioLines className="w-3.5 h-3.5 text-[#2EC4B6]" />
+              <span className="font-medium">
+                基于当前音频波形重绘（生成相似乐曲）
+              </span>
+            </label>
+
+            {supportsAudioToAudio && useAudioRef && hasLoopSlice && (
+              <span className="text-[10px] px-2 py-0.5 rounded bg-[#2EC4B6]/15 border border-[#2EC4B6]/40 text-[#2EC4B6] font-mono tabular-nums">
+                将截取 Loop 选区 ({loopSpan}s) 作为底稿
+              </span>
+            )}
+            {!supportsAudioToAudio && (
+              <span className="text-[10px] text-[#8B95A5]">
+                需 Stable Audio Open 引擎支持波形重绘（当前按文字参数变奏）
+              </span>
+            )}
+          </div>
+
+          {supportsAudioToAudio && useAudioRef && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#8B95A5]">贴近原曲 ↔ 大幅重编</span>
+                <span className="font-mono text-[#E5A024]">
+                  {describeRemixStrength(audioStrength)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.2}
+                max={0.85}
+                step={0.05}
+                value={audioStrength}
+                onChange={(e) => setAudioStrength(Number(e.target.value))}
+                className="w-full studio-slider"
+              />
+            </div>
+          )}
+        </div>
         {/* 4 Preset Variation Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
           {VARIATION_PRESETS.map((preset) => {

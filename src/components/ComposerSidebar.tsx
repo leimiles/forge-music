@@ -1,5 +1,6 @@
 import React, {useRef, useState} from 'react';
 import {
+  AudioLines,
   Image as ImageIcon,
   Loader2,
   Sparkles,
@@ -30,6 +31,11 @@ interface ComposerSidebarProps {
   isGenerating: boolean;
   onImportLocalAudio: (file: File) => Promise<void>;
   backendHealth?: BackendHealth | null;
+  referenceAudioFile: File | null;
+  referenceAudioUrl: string | null;
+  referenceAudioStrength: number;
+  onSelectReferenceAudio: (file: File | null, previewUrl: string | null) => void;
+  onChangeReferenceStrength: (strength: number) => void;
 }
 
 export function ComposerSidebar({
@@ -43,12 +49,19 @@ export function ComposerSidebar({
   isGenerating,
   onImportLocalAudio,
   backendHealth,
+  referenceAudioFile,
+  referenceAudioUrl,
+  referenceAudioStrength,
+  onSelectReferenceAudio,
+  onChangeReferenceStrength,
 }: ComposerSidebarProps) {
   const isStableAudio = backendHealth?.engine === 'stable-audio';
+  const supportsA2A = backendHealth?.supportsAudioToAudio ?? isStableAudio;
   const nativeMaxSec = backendHealth?.nativeMaxSeconds ?? (isStableAudio ? 47 : 30);
   const engineLabel = isStableAudio ? 'Stable Audio' : 'MusicGen';
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const refAudioInputRef = useRef<HTMLInputElement>(null);
   const [imgError, setImgError] = useState(false);
 
   const sampleConceptPresets = SCENE_PRESETS.filter((p) => p.conceptImageUrl);
@@ -87,6 +100,25 @@ export function ComposerSidebar({
     await onImportLocalAudio(file);
     e.target.value = '';
   };
+
+  const handleReferenceAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (referenceAudioUrl) {
+      URL.revokeObjectURL(referenceAudioUrl);
+    }
+    const url = URL.createObjectURL(file);
+    onSelectReferenceAudio(file, url);
+    e.target.value = '';
+  };
+
+  const refKeepPct = Math.round((1 - referenceAudioStrength) * 100);
+  const refStrengthLabel =
+    referenceAudioStrength <= 0.4
+      ? `原曲保留 ${refKeepPct}% · 轻度微调`
+      : referenceAudioStrength <= 0.65
+        ? `原曲保留 ${refKeepPct}% · 同骨重编`
+        : `原曲保留 ${refKeepPct}% · 创意重构`;
 
   const activeStructureId =
     STRUCTURE_PRESETS.find(
@@ -242,6 +274,85 @@ export function ComposerSidebar({
                 ))}
               </div>
             </div>
+          )}
+        </section>
+
+        {/* Section 2.5: Reference Audio (Audio-to-Audio) */}
+        <section className="p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold text-[#D1D8E3] inline-flex items-center gap-1.5">
+              <AudioLines className="w-3.5 h-3.5 text-[#2EC4B6]" />
+              参考音频（以曲生乐 · 可选）
+            </h2>
+            <button
+              type="button"
+              onClick={() => refAudioInputRef.current?.click()}
+              className="text-xs text-[#2EC4B6] hover:text-[#43D9CB] transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3 h-3" />
+              {referenceAudioFile ? '更换参考曲' : '上传参考曲'}
+            </button>
+            <input
+              ref={refAudioInputRef}
+              type="file"
+              accept="audio/*"
+              onChange={handleReferenceAudioUpload}
+              className="hidden"
+            />
+          </div>
+
+          {referenceAudioFile && referenceAudioUrl ? (
+            <div className="p-2.5 rounded-md bg-[#0B0D10] border border-[#2EC4B6]/40 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#E6EAF0] truncate font-medium">
+                  {referenceAudioFile.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(referenceAudioUrl);
+                    onSelectReferenceAudio(null, null);
+                  }}
+                  aria-label="移除参考音频"
+                  className="text-[#8B95A5] hover:text-[#F8FAFC] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <audio
+                controls
+                src={referenceAudioUrl}
+                className="w-full h-7 opacity-90"
+              />
+              <div className="space-y-1 pt-0.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-[#8B95A5]">贴近原曲 ↔ 大幅重编</span>
+                  <span className="font-mono text-[#E5A024]">
+                    {refStrengthLabel}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={0.85}
+                  step={0.05}
+                  value={referenceAudioStrength}
+                  onChange={(e) =>
+                    onChangeReferenceStrength(Number(e.target.value))
+                  }
+                  className="w-full studio-slider"
+                />
+              </div>
+              {!supportsA2A && (
+                <p className="text-[10px] text-[#F59E0B] leading-relaxed">
+                  提示：当前引擎不支持音频重绘，请在 Colab ② 切换为 Stable Audio Open 1.0。
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-[#6B7688] leading-relaxed">
+              上传一段 MP3 / WAV 作为底稿，配合下方风格与配器参数微调生成相似乐曲（Stable Audio Open 支持）。
+            </p>
           )}
         </section>
 
@@ -561,7 +672,9 @@ export function ComposerSidebar({
           ) : (
             <>
               <Sparkles className="w-4 h-4" />
-              {engineLabel} 生成配乐（{params.durationSeconds ?? 30}s）
+              {referenceAudioFile && supportsA2A
+                ? `基于参考音频生成（${params.durationSeconds ?? 30}s）`
+                : `${engineLabel} 生成配乐（${params.durationSeconds ?? 30}s）`}
             </>
           )}
         </button>

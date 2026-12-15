@@ -102,7 +102,8 @@ export async function analyzeConceptImage(
 
 export async function generateFullTrack(
   params: CompositionParams,
-  imagePayload?: {base64: string; mimeType: string}
+  imagePayload?: {base64: string; mimeType: string},
+  referenceAudio?: {base64: string; strength: number}
 ): Promise<GeneratedAudioResult> {
   const res = await fetch('/api/music/generate', {
     method: 'POST',
@@ -112,6 +113,8 @@ export async function generateFullTrack(
       durationSeconds: params.durationSeconds ?? 30,
       imageBase64: imagePayload?.base64,
       imageMimeType: imagePayload?.mimeType,
+      referenceAudioBase64: referenceAudio?.base64,
+      audioStrength: referenceAudio?.strength,
     }),
   });
 
@@ -135,6 +138,9 @@ export async function generateThemeVariation(payload: {
   variationDirection: string;
   targetBpm: number;
   targetEnergy: number;
+  durationSeconds?: number;
+  referenceAudioBase64?: string;
+  audioStrength?: number;
 }): Promise<GeneratedAudioResult> {
   const res = await fetch('/api/music/variation', {
     method: 'POST',

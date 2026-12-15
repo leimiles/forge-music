@@ -29,6 +29,7 @@ import {
   extractWaveformPeaks,
   formatDurationCompact,
   renderProcessedWav,
+  sliceAudioBlobToWavBase64,
   studioAudioEngine,
 } from './services/audioEngine';
 import {
@@ -77,6 +78,14 @@ export default function App() {
   const [conceptImagePreview, setConceptImagePreview] = useState<string | null>(
     SCENE_PRESETS[0].conceptImageUrl ?? null
   );
+  const [referenceAudioFile, setReferenceAudioFile] = useState<File | null>(
+    null
+  );
+  const [referenceAudioUrl, setReferenceAudioUrl] = useState<string | null>(
+    null
+  );
+  const [referenceAudioStrength, setReferenceAudioStrength] =
+    useState<number>(0.55);
 
   // Async workflow flags
   const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
@@ -405,13 +414,34 @@ export default function App() {
         imagePayload = {base64: img.base64, mimeType: img.mimeType};
       }
 
+      let referencePayload: {base64: string; strength: number} | undefined;
+      if (referenceAudioFile && backendHealth?.supportsAudioToAudio) {
+        setGenerationStage('正在解码并准备参考音频底稿（44.1kHz 立体声）...');
+        const sliced = await sliceAudioBlobToWavBase64(
+          referenceAudioFile,
+          0,
+          0,
+          Math.min(47, targetSec)
+        );
+        referencePayload = {
+          base64: sliced.base64,
+          strength: referenceAudioStrength,
+        };
+      }
+
       const modelLabel = backendHealth?.model
         ? backendHealth.model.replace(/^(facebook|stabilityai)\//, '')
         : 'AI 音频模型';
       setGenerationStage(
-        `${modelLabel} 正在 GPU 上渲染 ${targetSec} 秒音轨（请稍候）...`
+        referencePayload
+          ? `${modelLabel} 正在基于参考音频重绘 ${targetSec} 秒乐曲（请稍候）...`
+          : `${modelLabel} 正在 GPU 上渲染 ${targetSec} 秒音轨（请稍候）...`
       );
-      const result = await generateFullTrack(params, imagePayload);
+      const result = await generateFullTrack(
+        params,
+        imagePayload,
+        referencePayload
+      );
 
       setGenerationStage('正在解码波形并写入本地作品库...');
       const finalTitle =
@@ -449,6 +479,8 @@ export default function App() {
     directive: string;
     targetBpm: number;
     targetEnergy: number;
+    useAudioRef: boolean;
+    audioStrength: number;
   }) => {
     if (!activeTrack) return;
     setIsGeneratingVariation(true);
@@ -458,6 +490,22 @@ export default function App() {
     const rootParentId = activeTrack.parentId || activeTrack.id;
 
     try {
+      let refAudioB64: string | undefined;
+      let targetDuration = activeTrack.params.durationSeconds ?? Math.round(activeTrack.duration);
+      if (payload.useAudioRef && backendHealth?.supportsAudioToAudio) {
+        const useLoop =
+          activeTrack.mix.loopEnabled &&
+          activeTrack.mix.loopEnd > activeTrack.mix.loopStart + 0.5;
+        const sliced = await sliceAudioBlobToWavBase64(
+          activeTrack.audioBlob,
+          useLoop ? activeTrack.mix.loopStart : 0,
+          useLoop ? activeTrack.mix.loopEnd : 0,
+          47
+        );
+        refAudioB64 = sliced.base64;
+        targetDuration = Math.max(8, Math.min(47, Math.round(sliced.durationSeconds)));
+      }
+
       const result = await generateThemeVariation({
         originalParams: activeTrack.params,
         originalPrompt: activeTrack.resolvedPrompt,
@@ -465,6 +513,9 @@ export default function App() {
         variationDirection: payload.directive,
         targetBpm: payload.targetBpm,
         targetEnergy: payload.targetEnergy,
+        durationSeconds: targetDuration,
+        referenceAudioBase64: refAudioB64,
+        audioStrength: payload.audioStrength,
       });
 
       const nextTitle = `${activeTrack.title}（${payload.presetLabel}）`;
@@ -688,6 +739,14 @@ export default function App() {
               isGenerating={isGenerating}
               onImportLocalAudio={handleImportLocalAudio}
               backendHealth={backendHealth}
+              referenceAudioFile={referenceAudioFile}
+              referenceAudioUrl={referenceAudioUrl}
+              referenceAudioStrength={referenceAudioStrength}
+              onSelectReferenceAudio={(file, url) => {
+                setReferenceAudioFile(file);
+                setReferenceAudioUrl(url);
+              }}
+              onChangeReferenceStrength={setReferenceAudioStrength}
             />
 
             <div className="flex-1 md:min-h-0 md:overflow-y-auto p-5 lg:p-6">
@@ -872,6 +931,9 @@ export default function App() {
                     track={activeTrack}
                     relatedTracks={relatedTracks}
                     isGeneratingVariation={isGeneratingVariation}
+                    supportsAudioToAudio={Boolean(
+                      backendHealth?.supportsAudioToAudio
+                    )}
                     onGenerateVariation={handleGenerateVariation}
                     onSelectTrack={(id) => setActiveTrackId(id)}
                     onLoadABCompare={handleLoadABCompare}

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import gc
+import inspect
 import io
 import json
 import os
@@ -206,6 +207,8 @@ class CompositionPayload(BaseModel):
     guidanceScale: float = Field(default=3.0, ge=1.0, le=8.0)
     imageBase64: Optional[str] = None
     imageMimeType: Optional[str] = None
+    referenceAudioBase64: Optional[str] = None
+    audioStrength: float = Field(default=0.55, ge=0.15, le=0.95)
 
 
 class AnalyzeImagePayload(BaseModel):
@@ -221,6 +224,8 @@ class VariationPayload(BaseModel):
     targetBpm: Optional[int] = None
     targetEnergy: Optional[int] = None
     durationSeconds: Optional[int] = None
+    referenceAudioBase64: Optional[str] = None
+    audioStrength: float = Field(default=0.55, ge=0.15, le=0.95)
 
 
 def _translate_instruments(instruments: List[str]) -> str:
@@ -342,29 +347,110 @@ def _generate_segment(
     return arr, sample_rate
 
 
+def _decode_reference_wav(
+    audio_b64: str, target_sr: int, target_seconds: float
+) -> torch.Tensor:
+    """Decode base64 WAV to float32 stereo tensor of shape (1, 2, target_samples)."""
+    raw = base64.b64decode(audio_b64)
+    sr, data = wavfile.read(io.BytesIO(raw))
+
+    if np.issubdtype(data.dtype, np.integer):
+        max_val = float(np.iinfo(data.dtype).max)
+        audio = data.astype(np.float32) / max_val
+    else:
+        audio = data.astype(np.float32)
+
+    if audio.ndim == 1:
+        audio = np.stack([audio, audio], axis=1)
+    elif audio.shape[1] == 1:
+        audio = np.repeat(audio, 2, axis=1)
+    elif audio.shape[1] > 2:
+        audio = audio[:, :2]
+
+    # Resample if needed
+    if sr != target_sr and len(audio) > 1:
+        old_len = len(audio)
+        new_len = max(1, int(round(old_len * (target_sr / float(sr)))))
+        old_x = np.linspace(0.0, 1.0, old_len, dtype=np.float64)
+        new_x = np.linspace(0.0, 1.0, new_len, dtype=np.float64)
+        resampled = np.zeros((new_len, 2), dtype=np.float32)
+        for ch in range(2):
+            resampled[:, ch] = np.interp(new_x, old_x, audio[:, ch]).astype(np.float32)
+        audio = resampled
+
+    target_samples = max(1, int(round(target_seconds * target_sr)))
+    if len(audio) > target_samples:
+        audio = audio[:target_samples]
+    elif len(audio) < target_samples:
+        pad = np.zeros((target_samples - len(audio), 2), dtype=np.float32)
+        audio = np.concatenate([audio, pad], axis=0)
+
+    audio = np.clip(audio, -1.0, 1.0)
+    # (samples, 2) -> (1, 2, samples)
+    return torch.from_numpy(audio.T.copy()).unsqueeze(0)
+
+
 def _generate_stable_audio_segment(
     pipe: Any,
     prompt: str,
     seconds: float,
     vocal_mode: str = "instrumental",
     guidance_scale: float = 7.0,
+    reference_audio_b64: Optional[str] = None,
+    audio_strength: float = 0.55,
 ) -> tuple[np.ndarray, int]:
-    """Generate a single Stable Audio Open segment up to 47 seconds at 44.1 kHz stereo."""
+    """Generate a single Stable Audio Open segment up to 47 seconds at 44.1 kHz stereo.
+
+    When `reference_audio_b64` is provided, performs Audio-to-Audio latent remixing
+    controlled by `audio_strength` (0.15 = very close to original, 0.90 = heavy remix).
+    """
     sample_rate = int(getattr(pipe.vae, "sampling_rate", 44100))
     clamped_seconds = max(5.0, min(47.0, float(seconds)))
     negative_prompt = "low quality, distorted, muddy mix, harsh noise, clipping, spoken words"
     if vocal_mode == "instrumental":
         negative_prompt += ", vocals, singing, lyrics"
 
+    call_kwargs: dict[str, Any] = {
+        "prompt": prompt,
+        "negative_prompt": negative_prompt,
+        "num_inference_steps": STABLE_AUDIO_STEPS,
+        "audio_end_in_s": clamped_seconds,
+        "num_waveforms_per_prompt": 1,
+        "guidance_scale": guidance_scale,
+    }
+
+    if reference_audio_b64:
+        sig_params = inspect.signature(pipe.__call__).parameters
+        if "initial_audio_waveforms" in sig_params:
+            ref_tensor = _decode_reference_wav(
+                reference_audio_b64, sample_rate, clamped_seconds
+            ).to(device=_musicgen_device, dtype=pipe.vae.dtype)
+            call_kwargs["initial_audio_waveforms"] = ref_tensor
+            if "initial_audio_sampling_rate" in sig_params:
+                call_kwargs["initial_audio_sampling_rate"] = sample_rate
+
+            # Control remix strength by slicing the descending sigma schedule
+            strength = max(0.15, min(0.95, float(audio_strength)))
+            if "sigmas" in sig_params and hasattr(pipe.scheduler, "set_timesteps"):
+                try:
+                    pipe.scheduler.set_timesteps(STABLE_AUDIO_STEPS, device=_musicgen_device)
+                    full_sigmas = pipe.scheduler.sigmas.detach().float().cpu().tolist()
+                    n_steps = len(full_sigmas) - 1
+                    if n_steps >= 10:
+                        keep_steps = max(8, min(n_steps, int(round(n_steps * strength))))
+                        start_idx = n_steps - keep_steps
+                        sliced = full_sigmas[start_idx:-1]
+                        if len(sliced) >= 4:
+                            call_kwargs["sigmas"] = sliced
+                            call_kwargs["num_inference_steps"] = len(sliced)
+                except Exception as exc:
+                    print(f"[OSTForge] Warning: could not slice sigmas for strength={strength}: {exc}")
+            print(
+                f"[OSTForge] Running Stable Audio Audio-to-Audio (strength={strength:.2f}, steps={call_kwargs['num_inference_steps']})"
+            )
+
     with torch.inference_mode():
-        out = pipe(
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            num_inference_steps=STABLE_AUDIO_STEPS,
-            audio_end_in_s=clamped_seconds,
-            num_waveforms_per_prompt=1,
-            guidance_scale=guidance_scale,
-        )
+        out = pipe(**call_kwargs)
 
     audio_tensor = out.audios[0].detach().float().cpu()
     arr = audio_tensor.numpy()
@@ -432,6 +518,8 @@ def synthesize_track(
     guidance_scale: float = 3.0,
     structure: Optional[List[str]] = None,
     vocal_mode: str = "instrumental",
+    reference_audio_b64: Optional[str] = None,
+    audio_strength: float = 0.55,
 ) -> tuple[bytes, int, float]:
     with _gen_lock:
         if ENGINE == "stable-audio":
@@ -441,27 +529,33 @@ def synthesize_track(
             max_native = 47.0
             chunk_len = 44.0
 
-            def run_segment(seg_prompt: str, seg_sec: float) -> tuple[np.ndarray, int]:
+            def run_segment(
+                seg_prompt: str, seg_sec: float, use_ref: bool = True
+            ) -> tuple[np.ndarray, int]:
                 return _generate_stable_audio_segment(
                     pipe,
                     seg_prompt,
                     seg_sec,
                     vocal_mode=vocal_mode,
                     guidance_scale=sa_guidance,
+                    reference_audio_b64=reference_audio_b64 if use_ref else None,
+                    audio_strength=audio_strength,
                 )
         else:
             processor, model = _load_musicgen()
             max_native = 30.0
             chunk_len = 28.0
 
-            def run_segment(seg_prompt: str, seg_sec: float) -> tuple[np.ndarray, int]:
+            def run_segment(
+                seg_prompt: str, seg_sec: float, use_ref: bool = True
+            ) -> tuple[np.ndarray, int]:
                 return _generate_segment(
                     processor, model, seg_prompt, seg_sec, guidance_scale
                 )
 
         # Single pass for <= native limit; multi-section crossfade for longer tracks
         if duration_seconds <= max_native:
-            audio, sr = run_segment(base_prompt, float(duration_seconds))
+            audio, sr = run_segment(base_prompt, float(duration_seconds), use_ref=True)
         else:
             fade_sec = 2.0
             num_chunks = max(2, int(np.ceil((duration_seconds + fade_sec) / (chunk_len - fade_sec))))
@@ -479,7 +573,7 @@ def synthesize_track(
             for idx in range(num_chunks):
                 stage_text = default_stages[min(idx, len(default_stages) - 1)]
                 seg_prompt = f"{base_prompt}, {stage_text}"
-                seg_audio, sr = run_segment(seg_prompt, per_chunk)
+                seg_audio, sr = run_segment(seg_prompt, per_chunk, use_ref=(idx == 0))
                 segments.append(seg_audio)
             audio = _crossfade_segments(segments, sr, fade_sec=fade_sec)
             target_samples = int(duration_seconds * sr)
@@ -814,6 +908,7 @@ def health() -> dict[str, Any]:
         "engine": ENGINE,
         "model": MODEL_ID,
         "nativeMaxSeconds": NATIVE_MAX_SECONDS,
+        "supportsAudioToAudio": ENGINE == "stable-audio",
         "modelLoaded": loaded,
         "visionModel": VISION_MODEL or ("Salesforce/blip-image-captioning-base" if ENABLE_BLIP else "local-heuristic"),
         "blipEnabled": ENABLE_BLIP,
@@ -855,6 +950,8 @@ def generate_music(payload: CompositionPayload) -> dict[str, Any]:
             guidance_scale=payload.guidanceScale,
             structure=payload.structure,
             vocal_mode=payload.vocalMode,
+            reference_audio_b64=payload.referenceAudioBase64,
+            audio_strength=payload.audioStrength,
         )
     except torch.cuda.OutOfMemoryError as exc:
         if torch.cuda.is_available():
@@ -906,6 +1003,8 @@ def generate_variation(payload: VariationPayload) -> dict[str, Any]:
             guidance_scale=payload.originalParams.guidanceScale,
             structure=payload.originalParams.structure,
             vocal_mode=payload.originalParams.vocalMode,
+            reference_audio_b64=payload.referenceAudioBase64,
+            audio_strength=payload.audioStrength,
         )
     except torch.cuda.OutOfMemoryError as exc:
         if torch.cuda.is_available():

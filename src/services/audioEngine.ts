@@ -736,4 +736,56 @@ function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
   return new Blob([arrayBuffer], {type: 'audio/wav'});
 }
 
+/**
+ * Decodes any browser-supported audio Blob (MP3/WAV/M4A/OGG), optionally slices
+ * [startSec, endSec] (capped at maxSec), resamples to 44.1kHz stereo WAV, and
+ * returns base64 for Audio-to-Audio remixing.
+ */
+export async function sliceAudioBlobToWavBase64(
+  blob: Blob,
+  startSec = 0,
+  endSec = 0,
+  maxSec = 47
+): Promise<{base64: string; durationSeconds: number}> {
+  const arrayBuf = await blob.arrayBuffer();
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as {webkitAudioContext: typeof AudioContext})
+      .webkitAudioContext;
+  const decodeCtx = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    decoded = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+  } finally {
+    await decodeCtx.close().catch(() => {});
+  }
+
+  const trimStart = Math.max(0, Math.min(startSec, Math.max(0, decoded.duration - 0.5)));
+  const rawEnd =
+    endSec > trimStart ? Math.min(endSec, decoded.duration) : decoded.duration;
+  const span = Math.max(1, Math.min(maxSec, rawEnd - trimStart));
+
+  const targetSr = 44100;
+  const offline = new OfflineAudioContext(2, Math.ceil(span * targetSr), targetSr);
+  const src = offline.createBufferSource();
+  src.buffer = decoded;
+  src.connect(offline.destination);
+  src.start(0, trimStart, span);
+
+  const rendered = await offline.startRendering();
+  const wavBlob = encodeAudioBufferToWav(rendered);
+
+  const base64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const str = String(reader.result || '');
+      resolve(str.includes(',') ? str.split(',')[1] : str);
+    };
+    reader.onerror = () => reject(new Error('参考音频编码失败'));
+    reader.readAsDataURL(wavBlob);
+  });
+
+  return {base64, durationSeconds: Number(span.toFixed(2))};
+}
+
 export const studioAudioEngine = new StudioAudioEngine();
