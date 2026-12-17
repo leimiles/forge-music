@@ -125,6 +125,15 @@ from pathlib import Path
 LOCAL_HF_CACHE = Path('/content/hf_cache')
 LOCAL_HF_CACHE.mkdir(parents=True, exist_ok=True)
 os.environ['HF_HOME'] = str(LOCAL_HF_CACHE)
+os.environ['HF_HUB_CACHE'] = str(LOCAL_HF_CACHE / 'hub')
+# 强制覆盖当前 Python 会话中已导入的 huggingface_hub 缓存常量（无需重启会话也生效）
+try:
+    import huggingface_hub.constants as hf_const
+    hf_const.HF_HOME = str(LOCAL_HF_CACHE)
+    hf_const.HF_HUB_CACHE = str(LOCAL_HF_CACHE / 'hub')
+    hf_const.HUGGINGFACE_HUB_CACHE = str(LOCAL_HF_CACHE / 'hub')
+except Exception:
+    pass
 
 DRIVE_CACHE = None
 if USE_DRIVE_CACHE:
@@ -134,15 +143,15 @@ if USE_DRIVE_CACHE:
     if drive_free_gb < 18.0:
         print(f'⚠️ Google Drive 剩余空间仅 {drive_free_gb:.1f} GiB（不足 18 GiB），为防止云盘写满导致模型文件损坏，已自动改用 Colab 本地高速磁盘缓存。')
     else:
-        DRIVE_CACHE = Path('/content/drive/MyDrive/OSTForge_models/hf_cache')
+        DRIVE_CACHE = Path('/content/drive/MyDrive/OSTForge_models/hf_cache_v2')
         DRIVE_CACHE.mkdir(parents=True, exist_ok=True)
-        # 先从 Drive 同步到本地 SSD，避免直接在 FUSE 挂载盘上 mmap 触发 SafetensorError
         if any(DRIVE_CACHE.iterdir()):
             print('💾 正在从 Google Drive 同步模型缓存到本地高速磁盘...')
             shutil.copytree(DRIVE_CACHE, LOCAL_HF_CACHE, dirs_exist_ok=True)
 
+CACHE_KW = {'cache_dir': str(LOCAL_HF_CACHE / 'hub')}
 t0 = time.time()
-print(f'⬇️ 正在拉取/验证音乐模型：{MODEL_ID} ...')
+print(f'⬇️ 正在拉取/验证音乐模型：{MODEL_ID} (缓存目录: {LOCAL_HF_CACHE}) ...')
 
 if 'stable-audio' in MODEL_ID.lower():
     if not os.environ.get('HF_TOKEN'):
@@ -153,23 +162,23 @@ if 'stable-audio' in MODEL_ID.lower():
         )
     import torch
     from diffusers import StableAudioPipeline
-    StableAudioPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.float16)
+    StableAudioPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.float16, **CACHE_KW)
 else:
     from transformers import AutoProcessor, MusicgenForConditionalGeneration
-    AutoProcessor.from_pretrained(MODEL_ID)
-    MusicgenForConditionalGeneration.from_pretrained(MODEL_ID)
+    AutoProcessor.from_pretrained(MODEL_ID, **CACHE_KW)
+    MusicgenForConditionalGeneration.from_pretrained(MODEL_ID, **CACHE_KW)
 
 if VISION_MODEL == 'Qwen/Qwen2.5-VL-3B-Instruct':
     import torch
     from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
     print(f'⬇️ 正在拉取/验证多模态看图模型：{VISION_MODEL} ...')
-    AutoProcessor.from_pretrained(VISION_MODEL)
-    Qwen2_5_VLForConditionalGeneration.from_pretrained(VISION_MODEL, torch_dtype=torch.float16)
+    AutoProcessor.from_pretrained(VISION_MODEL, **CACHE_KW)
+    Qwen2_5_VLForConditionalGeneration.from_pretrained(VISION_MODEL, torch_dtype=torch.float16, **CACHE_KW)
 elif VISION_MODEL == 'Salesforce/blip-image-captioning-base':
     from transformers import BlipProcessor, BlipForConditionalGeneration
     print(f'⬇️ 正在拉取/验证 BLIP 看图模型：{VISION_MODEL} ...')
-    BlipProcessor.from_pretrained(VISION_MODEL)
-    BlipForConditionalGeneration.from_pretrained(VISION_MODEL)
+    BlipProcessor.from_pretrained(VISION_MODEL, **CACHE_KW)
+    BlipForConditionalGeneration.from_pretrained(VISION_MODEL, **CACHE_KW)
 else:
     print('ℹ️ 未选择视觉模型，概念图解析将使用本地色彩算法。')
 
@@ -219,6 +228,8 @@ if SAVE_TO_DRIVE:
 DATA.mkdir(parents=True, exist_ok=True)
 
 env = dict(os.environ)
+env['HF_HOME'] = '/content/hf_cache'
+env['HF_HUB_CACHE'] = '/content/hf_cache/hub'
 env['OSTFORGE_PORT'] = str(PORT)
 env['OSTFORGE_MODEL'] = globals().get('MODEL_ID', 'facebook/musicgen-stereo-medium')
 env['OSTFORGE_SA_STEPS'] = str(globals().get('STABLE_AUDIO_STEPS', 100))
