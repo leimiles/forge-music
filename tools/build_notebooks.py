@@ -149,7 +149,9 @@ if USE_DRIVE_CACHE:
             print('💾 正在从 Google Drive 同步模型缓存到本地高速磁盘...')
             shutil.copytree(DRIVE_CACHE, LOCAL_HF_CACHE, dirs_exist_ok=True)
 
-CACHE_KW = {'cache_dir': str(LOCAL_HF_CACHE / 'hub')}
+from huggingface_hub import snapshot_download
+
+HUB_CACHE_DIR = str(LOCAL_HF_CACHE / 'hub')
 t0 = time.time()
 print(f'⬇️ 正在拉取/验证音乐模型：{MODEL_ID} (缓存目录: {LOCAL_HF_CACHE}) ...')
 
@@ -160,25 +162,34 @@ if 'stable-audio' in MODEL_ID.lower():
             '1) 请先访问 https://huggingface.co/stabilityai/stable-audio-open-1.0 点击同意协议\\n'
             '2) 在 Colab 左侧「🔑 密钥」添加 HF_TOKEN 并开启笔记本访问权限，然后重跑 ① 和 ②。'
         )
-    import torch
-    from diffusers import StableAudioPipeline
-    StableAudioPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.float16, **CACHE_KW)
+    # 仅下载 diffusers 所需子目录，跳过根目录下冗余的 9.7GB 单体 model.ckpt / model.safetensors，且不占内存
+    snapshot_download(
+        repo_id=MODEL_ID,
+        cache_dir=HUB_CACHE_DIR,
+        allow_patterns=[
+            'model_index.json',
+            'scheduler/*',
+            'tokenizer/*',
+            'projection_model/*',
+            'text_encoder/*',
+            'vae/*',
+            'transformer/*',
+        ],
+    )
 else:
-    from transformers import AutoProcessor, MusicgenForConditionalGeneration
-    AutoProcessor.from_pretrained(MODEL_ID, **CACHE_KW)
-    MusicgenForConditionalGeneration.from_pretrained(MODEL_ID, **CACHE_KW)
+    snapshot_download(
+        repo_id=MODEL_ID,
+        cache_dir=HUB_CACHE_DIR,
+        ignore_patterns=['*.msgpack', '*.h5', 'flax_model*'],
+    )
 
-if VISION_MODEL == 'Qwen/Qwen2.5-VL-3B-Instruct':
-    import torch
-    from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
-    print(f'⬇️ 正在拉取/验证多模态看图模型：{VISION_MODEL} ...')
-    AutoProcessor.from_pretrained(VISION_MODEL, **CACHE_KW)
-    Qwen2_5_VLForConditionalGeneration.from_pretrained(VISION_MODEL, torch_dtype=torch.float16, **CACHE_KW)
-elif VISION_MODEL == 'Salesforce/blip-image-captioning-base':
-    from transformers import BlipProcessor, BlipForConditionalGeneration
-    print(f'⬇️ 正在拉取/验证 BLIP 看图模型：{VISION_MODEL} ...')
-    BlipProcessor.from_pretrained(VISION_MODEL, **CACHE_KW)
-    BlipForConditionalGeneration.from_pretrained(VISION_MODEL, **CACHE_KW)
+if VISION_MODEL in ('Qwen/Qwen2.5-VL-3B-Instruct', 'Salesforce/blip-image-captioning-base'):
+    print(f'⬇️ 正在拉取/验证看图模型：{VISION_MODEL} ...')
+    snapshot_download(
+        repo_id=VISION_MODEL,
+        cache_dir=HUB_CACHE_DIR,
+        ignore_patterns=['*.msgpack', '*.h5', 'flax_model*'],
+    )
 else:
     print('ℹ️ 未选择视觉模型，概念图解析将使用本地色彩算法。')
 

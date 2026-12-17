@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Optional
@@ -22,7 +23,7 @@ from typing import Any, List, Optional
 import numpy as np
 import scipy.io.wavfile as wavfile
 import torch
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, ImageFilter, ImageStat
@@ -138,6 +139,7 @@ def _load_musicgen():
     model = MusicgenForConditionalGeneration.from_pretrained(
         MODEL_ID,
         torch_dtype=_musicgen_dtype,
+        low_cpu_mem_usage=True,
     )
     model.to(_musicgen_device)
     model.eval()
@@ -159,6 +161,7 @@ def _load_stable_audio():
     pipe = StableAudioPipeline.from_pretrained(
         MODEL_ID,
         torch_dtype=_musicgen_dtype,
+        low_cpu_mem_usage=True,
     )
     pipe = pipe.to(_musicgen_device)
     _stable_audio_pipe = pipe
@@ -747,13 +750,46 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"error": f"服务端异常：{exc}"}, status_code=500)
+
+
+def _get_system_ram_gb() -> float:
+    try:
+        meminfo = Path("/proc/meminfo")
+        if meminfo.is_file():
+            for line in meminfo.read_text().splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    return kb / (1024**2)
+    except Exception:
+        pass
+    return 32.0
+
+
 def _offload_audio_model_to_cpu() -> bool:
-    """Temporarily move the active audio model to CPU so Qwen2.5-VL has full T4 VRAM."""
+    """Free GPU VRAM (and CPU RAM on 12.7 GB Colab VMs) before loading Qwen2.5-VL."""
+    global _musicgen_processor, _musicgen_model, _stable_audio_pipe
     if not torch.cuda.is_available():
         return False
-    total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-    if total_gb >= 22.0:
+    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+    if vram_gb >= 22.0:
         return False
+    ram_gb = _get_system_ram_gb()
+    if ram_gb < 22.0:
+        # Colab free T4 only has ~12.7 GiB CPU RAM: keeping Stable Audio in CPU RAM
+        # while loading Qwen2.5-VL triggers Linux OOM killer. Unload completely and
+        # lazy-reload from local SSD cache (/content/hf_cache) on next audio generation.
+        had_model = (_musicgen_model is not None) or (_stable_audio_pipe is not None)
+        _musicgen_processor = None
+        _musicgen_model = None
+        _stable_audio_pipe = None
+        if had_model:
+            gc.collect()
+            torch.cuda.empty_cache()
+        return False
+
     moved = False
     if _musicgen_model is not None:
         _musicgen_model.to("cpu")
@@ -838,6 +874,7 @@ def _analyze_image_with_qwen_vl(image: Image.Image) -> dict[str, Any]:
             model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 QWEN_VL_MODEL_ID,
                 torch_dtype=_musicgen_dtype,
+                low_cpu_mem_usage=True,
             ).to(_musicgen_device)
             model.eval()
 
@@ -939,6 +976,7 @@ def health() -> dict[str, Any]:
         "model": MODEL_ID,
         "nativeMaxSeconds": NATIVE_MAX_SECONDS,
         "supportsAudioToAudio": ENGINE == "stable-audio",
+        "asyncJobs": True,
         "modelLoaded": loaded,
         "visionModel": VISION_MODEL or ("Salesforce/blip-image-captioning-base" if ENABLE_BLIP else "local-heuristic"),
         "blipEnabled": ENABLE_BLIP,
@@ -1070,6 +1108,91 @@ def generate_variation(payload: VariationPayload) -> dict[str, Any]:
         "sampleRate": sample_rate,
         "durationSeconds": actual_duration,
     }
+
+
+# ---------------------------------------------------------------------------
+# Async Background Jobs (Prevents Colab / Cloudflare 60s Reverse-Proxy Timeouts)
+# ---------------------------------------------------------------------------
+_jobs_lock = threading.Lock()
+_jobs: dict[str, dict[str, Any]] = {}
+
+
+def _prune_old_jobs() -> None:
+    now = time.time()
+    stale = [
+        jid
+        for jid, info in _jobs.items()
+        if info["status"] != "running" and now - info["createdAt"] > 900
+    ]
+    for jid in stale:
+        _jobs.pop(jid, None)
+
+
+def _start_job(fn, arg) -> dict[str, str]:
+    job_id = uuid.uuid4().hex
+    with _jobs_lock:
+        _prune_old_jobs()
+        _jobs[job_id] = {
+            "status": "running",
+            "createdAt": time.time(),
+            "result": None,
+            "error": None,
+        }
+
+    def _runner() -> None:
+        try:
+            res = fn(arg)
+            with _jobs_lock:
+                if job_id in _jobs:
+                    _jobs[job_id]["status"] = "done"
+                    _jobs[job_id]["result"] = res
+        except HTTPException as exc:
+            with _jobs_lock:
+                if job_id in _jobs:
+                    _jobs[job_id]["status"] = "error"
+                    _jobs[job_id]["error"] = str(exc.detail)
+        except Exception as exc:
+            with _jobs_lock:
+                if job_id in _jobs:
+                    _jobs[job_id]["status"] = "error"
+                    _jobs[job_id]["error"] = f"生成任务异常：{exc}"
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return {"jobId": job_id}
+
+
+@app.post("/api/music/jobs/analyze-image")
+def start_analyze_image_job(payload: AnalyzeImagePayload) -> dict[str, str]:
+    return _start_job(analyze_image, payload)
+
+
+@app.post("/api/music/jobs/generate")
+def start_generate_music_job(payload: CompositionPayload) -> dict[str, str]:
+    return _start_job(generate_music, payload)
+
+
+@app.post("/api/music/jobs/variation")
+def start_variation_job(payload: VariationPayload) -> dict[str, str]:
+    return _start_job(generate_variation, payload)
+
+
+@app.get("/api/music/jobs/{job_id}")
+def get_music_job(job_id: str) -> dict[str, Any]:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="未找到对应任务或任务已过期，请重试。")
+        status = job["status"]
+        if status == "running":
+            return {
+                "status": "running",
+                "elapsedSeconds": round(time.time() - job["createdAt"], 1),
+            }
+        # Pop finished job so large base64 audio payloads don't linger in RAM!
+        finished = _jobs.pop(job_id)
+    if finished["status"] == "error":
+        return {"status": "error", "error": finished["error"] or "任务执行失败"}
+    return {"status": "done", "result": finished["result"]}
 
 
 # ---------------------------------------------------------------------------

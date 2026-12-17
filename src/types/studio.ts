@@ -29,6 +29,7 @@ export interface BackendHealth {
   model?: string;
   nativeMaxSeconds?: number;
   supportsAudioToAudio?: boolean;
+  asyncJobs?: boolean;
   gpu?: string;
   vramGb?: number;
   modelLoaded?: boolean;

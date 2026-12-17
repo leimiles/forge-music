@@ -1,10 +1,14 @@
 import {BackendHealth, CompositionParams, VocalMode} from '../types/studio';
 
+let _useAsyncJobs = false;
+
 export async function fetchBackendHealth(): Promise<BackendHealth | null> {
   try {
     const res = await fetch('/api/health', {signal: AbortSignal.timeout(6000), cache: 'no-store'});
     if (!res.ok) return null;
-    return (await res.json()) as BackendHealth;
+    const info = (await res.json()) as BackendHealth;
+    _useAsyncJobs = Boolean(info?.asyncJobs);
+    return info;
   } catch {
     return null;
   }
@@ -81,7 +85,68 @@ function dataUrlToBlob(dataUrl: string, fallbackMime = 'audio/mpeg'): Blob {
   return new Blob([bytes], {type: mimeType});
 }
 
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('已停止等待，服务器可能仍在处理任务。'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new Error('已停止等待，服务器可能仍在处理任务。'));
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
 async function musicRequest(endpoint: string, payload: unknown, signal?: AbortSignal) {
+  if (_useAsyncJobs) {
+    const startRes = await fetch('/api/music/jobs/' + endpoint, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+      signal,
+    }).catch(() => {
+      throw new Error(signal?.aborted ? '已停止等待，服务器可能仍在处理任务。' : '无法连接生成服务，请回到 Colab 确认第 ③ 格仍在运行。');
+    });
+    const startData = await startRes.json().catch(() => {
+      throw new Error(startRes.status === 413 ? '上传文件过大，请缩小文件后重试。' : '服务未响应，请回到 Colab 运行 🔍 查看日志或重跑第 ③ 格。');
+    });
+    if (!startRes.ok || !startData.jobId) {
+      const message = startData.error || startData.detail;
+      throw new Error(typeof message === 'string' ? message : '提交生成任务失败，请重试。');
+    }
+    const jobId = String(startData.jobId);
+    while (true) {
+      await sleepWithSignal(1500, signal);
+      const pollRes = await fetch('/api/music/jobs/' + jobId, {
+        method: 'GET',
+        cache: 'no-store',
+        signal,
+      }).catch(() => {
+        throw new Error(signal?.aborted ? '已停止等待，服务器可能仍在处理任务。' : '连接中断，后端可能因内存不足退出，请回到 Colab 运行 🔍 查看日志。');
+      });
+      const pollData = await pollRes.json().catch(() => {
+        throw new Error('后端服务已断开（Colab 进程可能因内存不足退出），请回到 Colab 运行 🔍 查看日志并重跑第 ③ 格。');
+      });
+      if (!pollRes.ok) {
+        const msg = pollData.error || pollData.detail;
+        throw new Error(typeof msg === 'string' ? msg : '查询生成进度失败，请重试。');
+      }
+      if (pollData.status === 'running') {
+        continue;
+      }
+      if (pollData.status === 'error') {
+        throw new Error(typeof pollData.error === 'string' ? pollData.error : '生成任务失败');
+      }
+      return pollData.result;
+    }
+  }
+
   const response = await fetch('/api/music/' + endpoint, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
