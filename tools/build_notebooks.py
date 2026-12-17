@@ -116,19 +116,30 @@ STABLE_AUDIO_STEPS = 100  #@param {type:"slider", min:30, max:200, step:10}
 #@markdown - `Salesforce/blip-image-captioning-base`（轻量，约 1 GB）：基础英文看图描述。
 #@markdown - `none`：不下载视觉模型，仅用本地色彩算法极速分析。
 VISION_MODEL = "Qwen/Qwen2.5-VL-3B-Instruct"  #@param ["Qwen/Qwen2.5-VL-3B-Instruct", "Salesforce/blip-image-captioning-base", "none"]
-#@markdown 可选：将模型缓存到「我的云端硬盘/OSTForge_models」，下次重开 Colab 无需重新从 HF 下载。
+#@markdown 可选：将模型备份到 Google Drive（⚠️ 免费 Google Drive 只有 15 GB，而 Stable Audio + Qwen2.5-VL 共需约 16 GB，**免费云盘请勿勾选**；Colab 默认直连 HF 下载速度可达 150MB/s，不勾选更快更稳）。
 USE_DRIVE_CACHE = False  #@param {type:"boolean"}
 
-import os, time
+import os, shutil, time
 from pathlib import Path
 
+LOCAL_HF_CACHE = Path('/content/hf_cache')
+LOCAL_HF_CACHE.mkdir(parents=True, exist_ok=True)
+os.environ['HF_HOME'] = str(LOCAL_HF_CACHE)
+
+DRIVE_CACHE = None
 if USE_DRIVE_CACHE:
     from google.colab import drive
     drive.mount('/content/drive')
-    hf_cache = Path('/content/drive/MyDrive/OSTForge_models/hf_cache')
-    hf_cache.mkdir(parents=True, exist_ok=True)
-    os.environ['HF_HOME'] = str(hf_cache)
-    print('💾 使用 Google Drive 模型缓存：', hf_cache)
+    drive_free_gb = shutil.disk_usage('/content/drive').free / (1024**3)
+    if drive_free_gb < 18.0:
+        print(f'⚠️ Google Drive 剩余空间仅 {drive_free_gb:.1f} GiB（不足 18 GiB），为防止云盘写满导致模型文件损坏，已自动改用 Colab 本地高速磁盘缓存。')
+    else:
+        DRIVE_CACHE = Path('/content/drive/MyDrive/OSTForge_models/hf_cache')
+        DRIVE_CACHE.mkdir(parents=True, exist_ok=True)
+        # 先从 Drive 同步到本地 SSD，避免直接在 FUSE 挂载盘上 mmap 触发 SafetensorError
+        if any(DRIVE_CACHE.iterdir()):
+            print('💾 正在从 Google Drive 同步模型缓存到本地高速磁盘...')
+            shutil.copytree(DRIVE_CACHE, LOCAL_HF_CACHE, dirs_exist_ok=True)
 
 t0 = time.time()
 print(f'⬇️ 正在拉取/验证音乐模型：{MODEL_ID} ...')
@@ -161,6 +172,10 @@ elif VISION_MODEL == 'Salesforce/blip-image-captioning-base':
     BlipForConditionalGeneration.from_pretrained(VISION_MODEL)
 else:
     print('ℹ️ 未选择视觉模型，概念图解析将使用本地色彩算法。')
+
+if DRIVE_CACHE is not None:
+    print('💾 正在将校验通过的模型备份回 Google Drive...')
+    shutil.copytree(LOCAL_HF_CACHE, DRIVE_CACHE, dirs_exist_ok=True)
 
 print(f'✅ 模型准备完成，耗时 {time.time() - t0:.1f} 秒')
 """

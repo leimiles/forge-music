@@ -32,6 +32,8 @@ ROOT_DIR = Path(__file__).resolve().parent
 DIST_DIR = ROOT_DIR / "dist"
 
 PORT = int(os.environ.get("OSTFORGE_PORT", "8190"))
+if Path("/content/hf_cache").is_dir() and not os.environ.get("HF_HOME"):
+    os.environ["HF_HOME"] = "/content/hf_cache"
 MODEL_ID = os.environ.get("OSTFORGE_MODEL", "facebook/musicgen-stereo-medium")
 ENGINE = "stable-audio" if "stable-audio" in MODEL_ID.lower() else "musicgen"
 NATIVE_MAX_SECONDS = 47 if ENGINE == "stable-audio" else 30
